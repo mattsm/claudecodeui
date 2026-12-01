@@ -87,7 +87,9 @@ type ActiveSession = {
   /**
    * Delivers a user message into the running turn (see steerClaudeSDKSession).
    * Resolves false once the turn has ended and the message can no longer join
-   * it; the caller then falls back to an ordinary next turn.
+   * it; the caller then falls back to an ordinary next turn. With `afterTurn`
+   * it is the other way round: the message is taken only once the turn has
+   * ended, as a new turn on the same process.
    */
   steerInput: SteerInput | null;
 };
@@ -98,6 +100,12 @@ type SteerRequest = {
   images?: unknown;
   files?: unknown;
   messageId: string;
+  /**
+   * Set for a message that is a turn of its own on a process held open after
+   * its turn ended (see deliverToHeldClaudeSDKSession). Without it the message
+   * joins the turn in progress.
+   */
+  afterTurn?: boolean;
 };
 
 type SteerInput = (request: SteerRequest) => Promise<boolean>;
@@ -1678,6 +1686,11 @@ async function queryClaudeSDK(
   // turn's `result` does not end the run: the CLI reads them in a follow-up
   // turn of its own.
   const pendingSteerIds = new Set<string>();
+  // Messages handed to this process after its turn ended (`afterTurn`), until
+  // the CLI reads them, and how many the turn now going has read. Such a turn
+  // is no run of its own, so its end is logged from this count.
+  const deliveredTurnIds = new Set<string>();
+  let deliveredTurnsRead = 0;
   let steerFollowUpTimer: ReturnType<typeof setTimeout> | null = null;
   let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   // Ends a hold at the hard ceiling even while the work keeps reporting,
@@ -1742,6 +1755,13 @@ async function queryClaudeSDK(
   // question the CLI never answers would otherwise hold the process (and its
   // MCP servers) forever, so the ceiling forces the release through instead.
   const maybeReleasePromptStream = (isIdleCeiling = false) => {
+    // A message written to stdin that the CLI has not echoed yet is lost when
+    // stdin closes under it. The turn that reads it ends with a `result`,
+    // which comes back here; the idle ceiling still forces the release.
+    if (pendingSteerIds.size > 0 && !isIdleCeiling) {
+      scheduleRelease();
+      return;
+    }
     const found = sessionKey() ? getSession(sessionKey()!) : undefined;
     const entry = found && found.instance === queryInstance ? found : null;
     if (entry && entry.pendingNativeSideQuestions > 0 && !isIdleCeiling) {
@@ -1820,13 +1840,20 @@ async function queryClaudeSDK(
   // turn; a turn that ends before one runs it as a follow-up turn instead.
   // Refused once the turn has been reported complete: the client then sends
   // it as an ordinary new turn.
-  const steerIntoTurn: SteerInput = async ({ command: steerCommand, images, files, messageId }) => {
-    if (turnCompleteSent) {
+  //
+  // With `afterTurn` the rule is reversed. The turn has been reported complete
+  // and the process is only held open for background work; the CLI runs the
+  // message as a turn of its own there, at once when it is idle and after the
+  // turn it started itself (a task reporting back) otherwise. Nothing is
+  // stopped, which a new run for the session would do.
+  const steerIntoTurn: SteerInput = async ({ command: steerCommand, images, files, messageId, afterTurn }) => {
+    const wrongPhase = () => turnCompleteSent !== Boolean(afterTurn);
+    if (wrongPhase()) {
       return false;
     }
     const [steerMessage] = await buildPromptMessages(steerCommand, images, files, options.cwd);
     // Reading attachments takes a moment; the turn may have ended meanwhile.
-    if (turnCompleteSent || !steerMessage) {
+    if (wrongPhase() || !steerMessage) {
       return false;
     }
     pendingSteerIds.add(messageId);
@@ -1835,6 +1862,8 @@ async function queryClaudeSDK(
     if (!pushed) {
       pendingSteerIds.delete(messageId);
       steeredMessageIds.delete(messageId);
+    } else if (afterTurn) {
+      deliveredTurnIds.add(messageId);
     }
     return pushed;
   };
@@ -2277,6 +2306,9 @@ async function queryClaudeSDK(
       if (message.type === 'user' && message.isReplay === true) {
         const echoedId = typeof message.uuid === 'string' ? message.uuid : '';
         pendingSteerIds.delete(echoedId);
+        if (deliveredTurnIds.delete(echoedId)) {
+          deliveredTurnsRead += 1;
+        }
         if (steeredMessageIds.has(echoedId)) {
           if (steerFollowUpTimer && pendingSteerIds.size === 0) {
             clearTimeout(steerFollowUpTimer);
@@ -2385,6 +2417,19 @@ async function queryClaudeSDK(
 
       if (message.type === 'result') {
         const abortPending = queryInstance ? abortedInstances.has(queryInstance) : false;
+        if (deliveredTurnsRead > 0) {
+          // The turn that read a delivered message has ended. It has no
+          // run_start or run_end; this record is what a log reader goes by.
+          logRunLifecycle('held_turn_end', {
+            runId,
+            sessionKey: sessionKey(),
+            providerSessionId: capturedSessionId || providerSessionId || null,
+            userId: ws?.userId || null,
+            messages: deliveredTurnsRead,
+            reason: abortPending ? 'aborted' : 'completed',
+          });
+          deliveredTurnsRead = 0;
+        }
         if (pendingSteerIds.size > 0 && !abortPending) {
           // The turn ended before Claude reached a tool-call boundary, so the
           // steered messages it never read are still queued in the CLI, which
@@ -2644,6 +2689,39 @@ async function steerClaudeSDKSession(sessionId: string, command: string, options
     ? options.messageId
     : crypto.randomUUID();
   return session.steerInput({ command, images: options.images, files: options.files, messageId });
+}
+
+/**
+ * Hands a user message to a session whose turn has ended but whose process is
+ * still held open for background work. The CLI runs it as a new turn on that
+ * process, so the work goes on; starting a run for the session would replace
+ * the process and stop it. The turn's messages reach the client through the
+ * held run's writer, like the turns the CLI starts when a task reports back,
+ * and it runs with the model and permission mode of the held process.
+ *
+ * Resolves false when there is no such process: no live session, a turn still
+ * in progress (that is steering's), or stdin already closed. The caller then
+ * sends the message the ordinary way.
+ * @param {string} sessionId - App session identifier
+ * @param {string} command - The message text
+ * @param {Object} options - `images`, `files` (verified descriptors) and `messageId`
+ * @returns {Promise<boolean>} True once the message is on its way to the CLI
+ */
+async function deliverToHeldClaudeSDKSession(sessionId: string, command: string, options: AnyRecord = {}) {
+  const session = getSession(sessionId);
+  if (!session || session.status !== 'active' || session.inputReleased || !session.steerInput) {
+    return false;
+  }
+  const messageId = typeof options.messageId === 'string' && options.messageId
+    ? options.messageId
+    : crypto.randomUUID();
+  return session.steerInput({
+    command,
+    images: options.images,
+    files: options.files,
+    messageId,
+    afterTurn: true,
+  });
 }
 
 /**
@@ -2924,6 +3002,7 @@ export const claudeRuntime = {
   hasLiveSession: isClaudeSDKSessionActive,
   askSideQuestion,
   steer: steerClaudeSDKSession,
+  deliverToHeldSession: deliverToHeldClaudeSDKSession,
 };
 
 // Export public API
@@ -2936,6 +3015,7 @@ export {
   queryClaudeSDK,
   abortClaudeSDKSession,
   steerClaudeSDKSession,
+  deliverToHeldClaudeSDKSession,
   listClaudeSDKBackgroundWork,
   stopClaudeSDKTask,
   isClaudeSDKSessionActive,

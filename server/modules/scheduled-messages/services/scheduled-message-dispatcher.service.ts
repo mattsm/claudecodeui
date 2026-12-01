@@ -1,7 +1,13 @@
 import { scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
-import { chatRunRegistry, onRunSettled, RUN_IN_PROGRESS_ERROR, runDetachedChatTurn } from '@/modules/websocket/index.js';
+import {
+  chatRunRegistry,
+  deliverQueuedTurnToHeldSession,
+  onRunSettled,
+  RUN_IN_PROGRESS_ERROR,
+  runDetachedChatTurn,
+} from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { readQueuedChatMessage } from '@/shared/utils.js';
 
@@ -40,14 +46,37 @@ function readOptions(raw: string): Record<string, unknown> {
   }
 }
 
+/** Sends a claimed queued turn. Resolves false when it was put back to wait for the session's background work. */
 async function sendClaimedQueuedMessage(
   candidate: QueuedSessionMessageRecord,
   runtime: ProviderRuntimeGateway,
-): Promise<void> {
+): Promise<boolean> {
   const message = readQueuedChatMessage(candidate.queuedMessage);
   if (!message) {
     sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
-    return;
+    return true;
+  }
+
+  // A session whose process is held open after its turn takes the queued turn
+  // on that process: nothing it still has running is stopped.
+  const delivered = await deliverQueuedTurnToHeldSession(
+    {
+      sessionId: candidate.sessionId,
+      content: message.content,
+      options: { attachments: message.attachments },
+    },
+    { runtime },
+  );
+  if (delivered) {
+    sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
+    return true;
+  }
+  // No process took it, yet work is still on record for the session (its
+  // process is on the way out). A run now would stop that work, so the turn
+  // waits for the next poll, as it did before held processes took turns.
+  if (runtime.hasBackgroundWork(candidate.sessionId)) {
+    sessionDraftsDb.restoreQueuedMessage(candidate);
+    return false;
   }
 
   const result = await runDetachedChatTurn(
@@ -64,24 +93,26 @@ async function sendClaimedQueuedMessage(
   // wins that tiny race, put the turn back so the next poll tries again.
   if (!result.started && result.error === RUN_IN_PROGRESS_ERROR) {
     sessionDraftsDb.restoreQueuedMessage(candidate);
-    return;
+    return true;
   }
   sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
+  return true;
 }
 
 /**
  * Whether a queued turn has to keep waiting for the session.
  *
- * A turn that ends with background work still going (a backgrounded command,
- * agent or workflow) is marked completed, but its CLI process stays open so
- * that work can report back. A new turn replaces that process and stops the
- * work, which is why the composer asks before an interactive send. A queued
- * turn was promised to go "when this finishes", so it waits for that work too.
+ * Only a turn in progress makes it wait. A turn that ends with background
+ * work still going (a backgrounded command, agent or workflow) is marked
+ * completed while its CLI process stays open so that work can report back; a
+ * queued turn goes to that process (see `sendClaimedQueuedMessage`) and the
+ * work carries on. It used to wait for the work instead, and a session that
+ * re-arms a background timer in every turn never became free.
  */
-function isSessionBusy(sessionId: string, runtime: ProviderRuntimeGateway): boolean {
+function isSessionBusy(sessionId: string): boolean {
   // sessionsSending too: a scheduled turn can complete before its send settles,
   // and the session's next due row would then interrupt this queued turn.
-  return chatRunRegistry.isProcessing(sessionId) || runtime.hasBackgroundWork(sessionId) || sessionsSending.has(sessionId);
+  return chatRunRegistry.isProcessing(sessionId) || sessionsSending.has(sessionId);
 }
 
 /**
@@ -98,14 +129,15 @@ export async function dispatchQueuedMessages(
   let claimed = 0;
 
   await Promise.all(candidates.map(async (candidate) => {
-    if (isSessionBusy(candidate.sessionId, runtime)) {
+    if (isSessionBusy(candidate.sessionId)) {
       return;
     }
     if (!sessionDraftsDb.claimQueuedMessage(candidate)) {
       return;
     }
-    claimed += 1;
-    await sendClaimedQueuedMessage(candidate, runtime);
+    if (await sendClaimedQueuedMessage(candidate, runtime)) {
+      claimed += 1;
+    }
   }));
 
   return claimed;

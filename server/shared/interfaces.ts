@@ -85,6 +85,15 @@ export interface IProviderRuntime {
    * a runtime that keeps its CLI's input open during a turn implements this.
    */
   steer?(sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
+  /**
+   * Hands a user message to a session whose turn has ended but whose process
+   * is still held open for background work, as a new turn on that process: the
+   * work goes on, where a new run would replace the process and stop it.
+   * `options` is as for `steer`. Resolves false when the runtime holds no such
+   * process for the session; the caller then starts an ordinary run. Only a
+   * runtime that keeps its CLI's input open past a turn implements this.
+   */
+  deliverToHeldSession?(sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
 }
 
 /**

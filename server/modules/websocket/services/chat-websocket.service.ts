@@ -86,6 +86,11 @@ export type ProviderRuntimeGateway = SideQuestionRuntime & {
   stopBackgroundTask(provider: LLMProvider, sessionId: string, taskId: string): Promise<boolean>;
   /** Delivers a message into the session's running turn; false when no turn can take it. */
   steer(provider: LLMProvider, sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
+  /**
+   * Hands a message to the process a provider runtime holds open after the
+   * session's turn ended, as a new turn there; false when it holds none.
+   */
+  deliverToHeldSession(provider: LLMProvider, sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
   hasBackgroundWork(sessionId: string): boolean;
   /** Whether a provider runtime holds a live process for the session, with or without a chat run. */
@@ -997,6 +1002,63 @@ export async function runDetachedChatTurn(
     { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
     dependencies,
   );
+}
+
+/**
+ * Gives a queued turn to a session whose turn has ended but whose provider
+ * process is still held open for background work.
+ *
+ * A run for such a session replaces the process and stops that work, so a
+ * queued turn used to wait for the work to end. A session that always has
+ * something going, a master chat with a wake timer for one, then never got its
+ * queued turns. Here the turn is written to the held process instead: the CLI
+ * runs it there and the work goes on. Its messages reach the client through
+ * the held run, as the turns the CLI starts for a finished task do.
+ *
+ * Resolves false when the session has a turn in progress or no held process;
+ * the caller then waits or starts an ordinary run, as before.
+ */
+export async function deliverQueuedTurnToHeldSession(
+  input: {
+    sessionId: string;
+    content: string;
+    options?: AnyRecord;
+  },
+  dependencies: ChatWebSocketDependencies,
+): Promise<boolean> {
+  const session = sessionsDb.getSessionById(input.sessionId);
+  if (!session) {
+    return false;
+  }
+  const provider = session.provider as LLMProvider;
+  if (!dependencies.runtime.hasRuntime(provider) || chatRunRegistry.isProcessing(input.sessionId)) {
+    return false;
+  }
+
+  const attachments = readVerifiedAttachments(input.options ?? {});
+  const delivered = await dependencies.runtime.deliverToHeldSession(provider, input.sessionId, input.content, {
+    images: attachments.filter(isImageAttachmentDescriptor),
+    files: attachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+    messageId: randomUUID(),
+  });
+  if (!delivered) {
+    return false;
+  }
+
+  // A tab that has the chat open is not always on the held run's audience (a
+  // subscribe attaches only while tasks are outstanding), and would then see
+  // this turn only after a reload. Attached without a `chat_subscribed`: that
+  // event announces a run in progress, and this run has already completed.
+  const heldRun = chatRunRegistry.getRun(input.sessionId);
+  if (heldRun) {
+    for (const watcher of sessionWatchers.get(input.sessionId) ?? []) {
+      if (watcher.readyState === WS_OPEN_STATE) {
+        heldRun.writer.updateWebSocket(watcher);
+      }
+    }
+  }
+  console.log('[Chat] Queued turn delivered to the held process', { sessionId: input.sessionId, provider });
+  return true;
 }
 
 export function handleChatConnection(

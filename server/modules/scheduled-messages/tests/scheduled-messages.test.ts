@@ -56,16 +56,23 @@ function holdFirstRun() {
 }
 
 type RunCall = { provider: string; command: string; options: Record<string, unknown> };
+type DeliveryCall = { provider: string; sessionId: string; command: string; options: Record<string, unknown> };
 
 function createRuntime(
   runs: RunCall[],
   behaviour: 'ok' | 'throw' = 'ok',
   aborts: string[] = [],
   hasBackgroundWork: (sessionId: string) => boolean = () => false,
+  deliveries: DeliveryCall[] | null = null,
 ) {
   return {
     hasRuntime: () => true,
     hasBackgroundWork,
+    // A held process exists only for the tests that pass `deliveries`.
+    deliverToHeldSession: async (provider: string, sessionId: string, command: string, options: Record<string, unknown>) => {
+      deliveries?.push({ provider, sessionId, command, options });
+      return deliveries !== null;
+    },
     run: async (provider: string, command: string, options: Record<string, unknown>) => {
       if (behaviour === 'throw') {
         throw new Error('provider exploded');
@@ -164,14 +171,51 @@ test('a queued message stays pending while its session is busy', async () => {
   });
 });
 
-test('a queued message waits for background work its session\'s last turn left running', async () => {
+test('a queued message goes to the process its session\'s last turn left held, without a new run', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionDraftsDb.saveDraft(userId, SESSION_ID, {
+      text: '',
+      queuedMessage: { content: 'answer for the master', options: { model: 'other' } },
+    });
+    // Turn A ended, so its run is completed, but it backgrounded a command
+    // (a wake timer, say) that is still running under A's CLI process.
+    const runA = chatRunRegistry.startRun({
+      appSessionId: SESSION_ID,
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId,
+    });
+    runA!.writer.sendComplete({ exitCode: 0 });
+    assert.equal(chatRunRegistry.isProcessing(SESSION_ID), false);
+
+    const runs: RunCall[] = [];
+    const deliveries: DeliveryCall[] = [];
+    const runtime = createRuntime(runs, 'ok', [], () => true, deliveries);
+
+    // A run would replace that process and stop the command; the held process
+    // takes the turn instead, and the message does not wait for the command.
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    assert.equal(runs.length, 0);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].provider, 'claude');
+    assert.equal(deliveries[0].sessionId, SESSION_ID);
+    assert.equal(deliveries[0].command, 'answer for the master');
+    assert.match(String(deliveries[0].options.messageId), /^[0-9a-f-]{36}$/);
+    assert.equal(sessionDraftsDb.getDrafts(userId).length, 0);
+
+    // Sent once: the next pass finds nothing.
+    assert.equal(await dispatchQueuedMessages(runtime), 0);
+    assert.equal(deliveries.length, 1);
+  });
+});
+
+test('a queued message waits when background work is on record but no process can take it', async () => {
   await withIsolatedDatabase(async (userId) => {
     sessionDraftsDb.saveDraft(userId, SESSION_ID, {
       text: '',
       queuedMessage: { content: 'send after the background job' },
     });
-    // Turn A ended, so its run is completed, but it backgrounded a command
-    // that is still running under A's CLI process.
     const runA = chatRunRegistry.startRun({
       appSessionId: SESSION_ID,
       provider: 'claude',
@@ -184,6 +228,7 @@ test('a queued message waits for background work its session\'s last turn left r
 
     let backgroundWork = true;
     const runs: RunCall[] = [];
+    // No held process here (the runtime refuses the delivery).
     const runtime = createRuntime(runs, 'ok', [], (sessionId) => sessionId === SESSION_ID && backgroundWork);
 
     // Starting B now would replace that process and stop the command.
@@ -199,6 +244,24 @@ test('a queued message waits for background work its session\'s last turn left r
     assert.equal(runs.length, 1);
     assert.equal(runs[0].command, 'send after the background job');
     assert.equal(sessionDraftsDb.getDrafts(userId).length, 0);
+  });
+});
+
+test('a queued message still waits for a turn in progress, held process or not', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionDraftsDb.saveDraft(userId, SESSION_ID, { text: '', queuedMessage: { content: 'after this turn' } });
+    chatRunRegistry.startRun({
+      appSessionId: SESSION_ID,
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId,
+    });
+    const runs: RunCall[] = [];
+    const deliveries: DeliveryCall[] = [];
+    assert.equal(await dispatchQueuedMessages(createRuntime(runs, 'ok', [], () => true, deliveries)), 0);
+    assert.equal(runs.length + deliveries.length, 0);
+    assert.deepEqual(sessionDraftsDb.getDrafts(userId)[0]?.queuedMessage, { content: 'after this turn' });
   });
 });
 
@@ -318,6 +381,7 @@ test('a queued turn waits for the due messages of its session instead of being i
     const runtime = {
       hasRuntime: () => true,
       hasBackgroundWork: () => false,
+      deliverToHeldSession: async () => false,
       run: async (_provider: string, command: string) => {
         runs.push(command);
         if (command === 'queued') {
@@ -602,6 +666,7 @@ test('a due message is announced to open tabs as it is claimed, before its turn 
     const runtime = {
       hasRuntime: () => true,
       hasBackgroundWork: () => false,
+      deliverToHeldSession: async () => false,
       run: async () => {
         announcedBeforeTheTurn = tab.announcements();
       },
@@ -977,6 +1042,7 @@ test('a repeat cancelled while the message ahead of it is sent does not go', asy
     const runtime = {
       hasRuntime: () => true,
       hasBackgroundWork: () => false,
+      deliverToHeldSession: async () => false,
       run: async (_provider: string, command: string) => {
         runs.push(command);
         if (command === 'first') {
@@ -999,6 +1065,7 @@ function createHangingRuntime(runs: RunCall[]) {
   const runtime = {
     hasRuntime: () => true,
     hasBackgroundWork: () => false,
+    deliverToHeldSession: async () => false,
     run: (provider: string, command: string, options: Record<string, unknown>) => {
       runs.push({ provider, command, options });
       return new Promise<void>((resolve) => { release.push(resolve); });

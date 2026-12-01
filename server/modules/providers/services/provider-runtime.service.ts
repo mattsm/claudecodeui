@@ -116,6 +116,12 @@ export function createProviderRuntimeService(
       return Boolean(await runtime.steer?.(sessionId, command, options));
     },
 
+    async deliverToHeldSession(providerName: LLMProvider, sessionId: string, command: string, options: AnyRecord): Promise<boolean> {
+      // A runtime that ends its process with the turn holds nothing to deliver to.
+      const { runtime } = dependencies.resolveProvider(providerName);
+      return Boolean(await runtime.deliverToHeldSession?.(sessionId, command, options));
+    },
+
     hasBackgroundWork(sessionId: string): boolean {
       return dependencies.listProviders().some((provider) =>
         (provider.runtime.listBackgroundWork?.() ?? []).some((entry) => entry.sessionId === sessionId));
