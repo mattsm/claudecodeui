@@ -270,7 +270,8 @@ export const CLAUDE_PREDEFINED_MODELS: ProviderModelsDefinition = {
     },
     ...CLAUDE_PINNED_MODEL_OPTIONS,
   ],
-  DEFAULT: 'fable',
+  // Opus is the default; Fable stays in the list for the hardest problems.
+  DEFAULT: 'opus[1m]',
 };
 
 /**

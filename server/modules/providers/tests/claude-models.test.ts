@@ -58,8 +58,8 @@ test('offers ultracode only on xhigh-capable pinned versions outside the Haiku f
 test('keeps the aliases first, the default unchanged, and every model id unique', () => {
   const values = CLAUDE_PREDEFINED_MODELS.OPTIONS.map((option) => option.value);
 
-  // This deployment defaults to the Fable alias and has no `default` entry.
-  assert.equal(CLAUDE_PREDEFINED_MODELS.DEFAULT, 'fable');
+  // This deployment defaults to Opus with the 1M window and has no `default` entry.
+  assert.equal(CLAUDE_PREDEFINED_MODELS.DEFAULT, 'opus[1m]');
   assert.deepEqual(values.slice(0, 8), [
     'best', 'fable', 'sonnet', 'sonnet[1m]', 'opus', 'opus[1m]', 'haiku', 'opusplan',
   ]);
