@@ -7,7 +7,8 @@ import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPrefere
 import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
 import { useTaskMaster, useTasksSettings } from '@/modules/task-master';
 import { usePaletteOps } from '@/modules/command-palette';
-import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
+import { useBackgroundSessionIdSet, useBusySessionIdSet, useProcessingSessions } from '@/shared/context/SessionProtectionContext';
+import { useWebSocket } from '@/shared/context/WebSocketContext';
 import type { LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
@@ -79,6 +80,11 @@ function Sidebar({
   // would re-render the whole tree on every provider status frame.
   const activeSessions = useBusySessionIdSet();
   const backgroundSessionIds = useBackgroundSessionIdSet();
+  const processingSessions = useProcessingSessions();
+  const { sendMessage } = useWebSocket();
+  const stopTask = useCallback((sessionId: string, taskId: string) => {
+    sendMessage({ type: 'chat.stop-task', sessionId, taskId });
+  }, [sendMessage]);
 
   const {
     isSidebarCollapsed,
@@ -281,6 +287,8 @@ function Sidebar({
             isLoading={isLoading}
             projects={projects}
             runningSessionsCount={runningSessionsCount}
+            processingSessions={processingSessions}
+            onStopTask={stopTask}
             archivedProjects={archivedProjects}
             archivedSessions={archivedSessions}
             archivedSessionsCount={archivedSessionsCount}

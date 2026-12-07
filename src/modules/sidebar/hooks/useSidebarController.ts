@@ -331,7 +331,7 @@ export function useSidebarController({
   }, []);
 
   // The Agents tab groups the feed, so it loads the largest page the server allows.
-  const recentConversationsPageSize = searchMode === 'agents' ? 100 : 40;
+  const recentConversationsPageSize = searchMode === 'agents' || searchMode === 'running' ? 100 : 40;
 
   const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
     const requestSequence = ++recentConversationsSeqRef.current;
@@ -467,6 +467,7 @@ export function useSidebarController({
   // The Agents tab filters the loaded feed in place; the Conversations tab
   // swaps the feed for the transcript search once a query is typed.
   const showsRecentConversations = searchMode === 'agents'
+    || searchMode === 'running'
     || (searchMode === 'conversations' && debouncedSearchQuery.length < 2);
 
   useEffect(() => {
