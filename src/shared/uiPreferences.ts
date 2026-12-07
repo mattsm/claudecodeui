@@ -19,6 +19,8 @@ export type UiPreferences = {
   keepProjectsExpanded: boolean;
   voiceEnabled: boolean;
   backgroundTasksExpanded: boolean;
+  /** Says the project and session name after the notification sound. */
+  speakSessionNames: boolean;
 };
 
 export type UiPreferenceKey = keyof UiPreferences;
@@ -36,6 +38,7 @@ const DEFAULTS: UiPreferences = {
   keepProjectsExpanded: false,
   voiceEnabled: false,
   backgroundTasksExpanded: false,
+  speakSessionNames: false,
 };
 
 const PREFERENCE_KEYS = Object.keys(DEFAULTS) as UiPreferenceKey[];
