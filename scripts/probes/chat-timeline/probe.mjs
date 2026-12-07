@@ -1,11 +1,12 @@
 // Browser probe for the chat timeline, against a running CloudCLI that has
 // indexed a transcript from make-transcript.mjs. It checks the marks, the
 // hover preview, a click on a message whose page is not loaded, the phone
-// list, and that the quick-settings tab covers neither the rail nor the list.
+// list, that the quick-settings tab covers neither the rail nor the list, the
+// rail's zoom and its labels, and the list's width and text size.
 // Exits non-zero on the first failed check.
 //
 //   PLAYWRIGHT=/path/to/playwright/index.mjs node probe.mjs \
-//     --base http://127.0.0.1:3995 --user probe --pass ... --session <id> [--out <screenshot dir>]
+//     --base http://127.0.0.1:3995 --user probe --pass ... --session <id> [--turns 60] [--out <screenshot dir>]
 import assert from 'node:assert/strict';
 
 const arg = (name, fallback) => {
@@ -20,8 +21,8 @@ const OUT = arg('out');
 assert.ok(SID && PASS, 'need --session and --pass');
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
 
-/** The transcript holds 60 typed messages and 7 notes from another chat. */
-const OWN_MESSAGES = 60;
+/** Typed messages in the transcript (make-transcript.mjs's TURNS); it also holds notes from another chat. */
+const OWN_MESSAGES = Number(arg('turns', '60'));
 
 const browser = await chromium.launch();
 const open = async (options) => {
@@ -60,7 +61,10 @@ const overlapsTab = (page, testId) => page.evaluate((id) => {
 
 // Desktop.
 let page = await open({ viewport: { width: 1400, height: 900 } });
-assert.equal(await page.getByTestId('chat-timeline-mark').count(), OWN_MESSAGES, 'one mark per typed message, none for notes');
+const markCount = await page.getByTestId('chat-timeline-mark').count();
+// A dense rail draws marks closer than 3px as one.
+if (OWN_MESSAGES <= 60) assert.equal(markCount, OWN_MESSAGES, 'one mark per typed message, none for notes');
+else assert.ok(markCount > 0 && markCount <= OWN_MESSAGES, `${markCount} marks for ${OWN_MESSAGES} messages`);
 assert.equal(await overlapsTab(page, 'chat-timeline-track'), false, 'the tab covers the rail');
 await shot(page, 'probe-01-closed');
 
@@ -69,7 +73,8 @@ const markY = await page.getByTestId('chat-timeline-mark').nth(8)
   .evaluate((element) => element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2);
 await page.mouse.move(track.x + track.width / 2, markY);
 await page.waitForTimeout(300);
-assert.match(await page.getByTestId('chat-timeline-preview').innerText(), /Message 9: please/);
+// On a dense rail nearby marks share one element, so the ninth mark is message 9 only on a sparse one.
+assert.match(await page.getByTestId('chat-timeline-preview').innerText(), OWN_MESSAGES <= 60 ? /Message 9: please/ : /Message \d+: please/);
 await shot(page, 'probe-02-hover');
 await page.mouse.move(700, 400);
 
@@ -81,6 +86,70 @@ await page.getByTestId('chat-timeline-list').getByRole('button', { name: /Messag
 await page.waitForTimeout(3000);
 assert.equal(await rowState(page, 'Message 1: please'), 'on screen', 'the click did not reach message 1');
 await shot(page, 'probe-03-after-click');
+await page.context().close();
+
+// Zoom: wheel, labels, buttons, and the list's size, kept across a reload.
+page = await open({ viewport: { width: 1400, height: 900 } });
+const timeline = page.getByTestId('chat-timeline');
+const zoomOf = async () => Number(await timeline.getAttribute('data-zoom'));
+const startOf = async () => Number(await timeline.getAttribute('data-view-start'));
+assert.equal(await zoomOf(), 1, 'a new browser starts on the whole conversation');
+const rail = await page.getByTestId('chat-timeline-track').boundingBox();
+await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height * 0.4);
+await page.mouse.wheel(0, -350);
+await page.waitForTimeout(400);
+const zoomed = await zoomOf();
+assert.ok(zoomed > 1, `a wheel up zooms in (zoom ${zoomed})`);
+assert.ok(await page.getByTestId('chat-timeline-label').count() > 0, 'a zoomed rail under the pointer has labels');
+await shot(page, 'probe-06-zoomed');
+const startBefore = await startOf();
+await page.mouse.wheel(0, 200);
+await page.waitForTimeout(300);
+assert.equal(await zoomOf(), zoomed, 'a plain wheel does not change the zoom');
+assert.notEqual(await startOf(), startBefore, 'a plain wheel scrolls the zoomed rail');
+await page.keyboard.down('Control');
+await page.mouse.wheel(0, 40);
+await page.keyboard.up('Control');
+await page.waitForTimeout(300);
+const zoomedOut = await zoomOf();
+assert.ok(zoomedOut < zoomed && zoomedOut > 1, `Ctrl+wheel zooms out (zoom ${zoomed} -> ${zoomedOut})`);
+
+const label = page.getByTestId('chat-timeline-label').first();
+const labelMessage = /Message \d+:/.exec(await label.innerText())?.[0];
+await label.click();
+await page.waitForTimeout(3000);
+assert.equal(await rowState(page, `${labelMessage} please`), 'on screen', `the label click did not reach ${labelMessage}`);
+
+await page.mouse.move(700, 450);
+await page.getByRole('button', { name: 'Show the whole conversation' }).click();
+assert.equal(await zoomOf(), 1);
+await page.getByRole('button', { name: 'Zoom in' }).click();
+await page.getByRole('button', { name: 'Zoom in' }).click();
+assert.equal(await zoomOf(), 4, 'two presses of + zoom to 4x');
+assert.equal(await overlapsTab(page, 'chat-timeline-track'), false, 'the tab covers the zoomed rail');
+
+await page.getByRole('button', { name: 'Show your messages' }).last().click();
+const list = page.getByTestId('chat-timeline-list');
+await list.waitFor();
+assert.equal(await page.getByTestId('chat-timeline-labels').count(), 0, 'labels show behind the open list');
+const edge = await page.getByTestId('chat-timeline-list-resize').boundingBox();
+await page.mouse.move(edge.x + edge.width / 2, edge.y + 100);
+await page.mouse.down();
+await page.mouse.move(edge.x - 200, edge.y + 100, { steps: 6 });
+await page.mouse.up();
+await page.getByRole('button', { name: 'Larger text' }).click();
+const width = Math.round((await list.boundingBox()).width);
+assert.ok(width >= 500, `dragging the edge widens the list (${width}px)`);
+assert.equal(await overlapsTab(page, 'chat-timeline-list'), false, 'the tab covers the wide list');
+await shot(page, 'probe-07-list-wide');
+await page.reload();
+await page.getByTestId('chat-timeline').waitFor({ state: 'attached', timeout: 20_000 });
+await page.waitForTimeout(3000);
+assert.equal(await zoomOf(), 4, 'the zoom survives a reload');
+await page.getByRole('button', { name: 'Show your messages' }).last().click();
+await list.waitFor();
+assert.equal(Math.round((await list.boundingBox()).width), width, 'the list width survives a reload');
+assert.equal(await list.locator('ul').evaluate((element) => element.style.fontSize), '13px', 'the text size survives a reload');
 await page.context().close();
 
 // Phone: the rail is hidden; the list opens from the button by the export menu.

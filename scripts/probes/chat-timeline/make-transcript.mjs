@@ -1,6 +1,6 @@
 // Writes a synthetic Claude Code transcript for the chat timeline probe: 60
-// user turns, Bash and Agent tool cards, and 7 notes from another chat.
-//   node make-transcript.mjs <out.jsonl> <session id> <project cwd>
+// user turns (or TURNS), Bash and Agent tool cards, and notes from another chat.
+//   [TURNS=220] node make-transcript.mjs <out.jsonl> <session id> <project cwd>
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 
@@ -30,7 +30,8 @@ const toolId = () => `toolu_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
 
 const topics = ['the merge queue gate', 'the A2 sysupgrade path', 'the release notes', 'the lab VM memory',
   'the u-boot try bank', 'the BDF order', 'the PoE budget', 'the CI cache', 'the scheduler test', 'the timeline probe'];
-for (let i = 0; i < 60; i += 1) {
+const turns = Number(process.env.TURNS) || 60;
+for (let i = 0; i < turns; i += 1) {
   const topic = topics[i % topics.length];
   if (i % 9 === 4) {
     add('user', { role: 'user', content: `From the wireless lab master: gate ${i} passed, main moved to a new head.` });
