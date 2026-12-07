@@ -392,6 +392,7 @@ function ChatTimeline({
       onPointerLeave={() => setRailHovered(false)}
       data-testid="chat-timeline"
       data-zoom={view.zoom.toFixed(2)}
+      data-view-start={view.start.toFixed(4)}
     >
       <button
         type="button"
