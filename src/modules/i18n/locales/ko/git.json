@@ -2,6 +2,12 @@
   "panel": {
     "selectProject": "소스 제어를 보려면 프로젝트를 선택하세요"
   },
+  "repository": {
+    "label": "저장소",
+    "root": "프로젝트 루트",
+    "search": "저장소 검색...",
+    "noMatches": "일치하는 저장소가 없습니다"
+  },
   "tabs": {
     "changes": "변경 사항",
     "compare": "비교",
