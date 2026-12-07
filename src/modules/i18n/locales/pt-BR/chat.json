@@ -419,6 +419,12 @@
     "heading": "Suas mensagens",
     "open": "Mostrar suas mensagens",
     "close": "Fechar",
-    "empty": "Você ainda não enviou nenhuma mensagem."
+    "empty": "Você ainda não enviou nenhuma mensagem.",
+    "zoomIn": "Aproximar",
+    "zoomOut": "Afastar",
+    "zoomFit": "Mostrar a conversa inteira",
+    "textSmaller": "Texto menor",
+    "textLarger": "Texto maior",
+    "resize": "Arraste para redimensionar"
   }
 }

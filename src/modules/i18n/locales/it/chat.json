@@ -309,6 +309,12 @@
     "heading": "I tuoi messaggi",
     "open": "Mostra i tuoi messaggi",
     "close": "Chiudi",
-    "empty": "Non hai ancora inviato messaggi."
+    "empty": "Non hai ancora inviato messaggi.",
+    "zoomIn": "Ingrandisci",
+    "zoomOut": "Riduci",
+    "zoomFit": "Mostra l'intera conversazione",
+    "textSmaller": "Testo più piccolo",
+    "textLarger": "Testo più grande",
+    "resize": "Trascina per ridimensionare"
   }
 }

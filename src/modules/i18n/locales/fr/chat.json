@@ -311,6 +311,12 @@
     "heading": "Vos messages",
     "open": "Afficher vos messages",
     "close": "Fermer",
-    "empty": "Vous n'avez encore envoyé aucun message."
+    "empty": "Vous n'avez encore envoyé aucun message.",
+    "zoomIn": "Zoom avant",
+    "zoomOut": "Zoom arrière",
+    "zoomFit": "Afficher toute la conversation",
+    "textSmaller": "Texte plus petit",
+    "textLarger": "Texte plus grand",
+    "resize": "Faites glisser pour redimensionner"
   }
 }

@@ -4,8 +4,17 @@ import { test } from 'vitest';
 
 import type { ChatMessage, ChatTimelineEntry } from '@/shared/types';
 import {
+  FIT_TIMELINE_VIEW,
+  MAX_TIMELINE_ZOOM,
   bucketMarks,
+  clampTimelineView,
   entriesFromPrompts,
+  labelledMarks,
+  panTimelineView,
+  positionAtRailFraction,
+  railFraction,
+  viewShowingBand,
+  zoomTimelineView,
   findTranscriptMessageIndex,
   nearestEntryIndex,
   positionAtOffset,
@@ -115,4 +124,56 @@ test('a listed message is found among loaded ones by its row id, else by its tim
   assert.equal(findTranscriptMessageIndex(messages, { timestamp: 'other', anchorId: 'x1' }), 0);
   assert.equal(findTranscriptMessageIndex(messages, { timestamp: 't2' }), 2);
   assert.equal(findTranscriptMessageIndex(messages, { timestamp: 't9' }), -1);
+});
+
+test('zooming keeps the position under the pointer in place', () => {
+  const view = zoomTimelineView(FIT_TIMELINE_VIEW, 4, 0.5);
+  assert.equal(view.zoom, 4);
+  assert.ok(Math.abs(positionAtRailFraction(view, 0.5) - 0.5) < 1e-9);
+  const again = zoomTimelineView(view, 8, 0.25);
+  assert.ok(Math.abs(positionAtRailFraction(again, 0.25) - positionAtRailFraction(view, 0.25)) < 1e-9);
+  assert.ok(Math.abs(railFraction(again, positionAtRailFraction(again, 0.7)) - 0.7) < 1e-9);
+});
+
+test('a view stays inside the conversation and within the zoom limits', () => {
+  assert.deepEqual(clampTimelineView({ start: 0.9, zoom: 4 }), { start: 0.75, zoom: 4 });
+  assert.deepEqual(clampTimelineView({ start: -1, zoom: 0.5 }), { start: 0, zoom: 1 });
+  assert.equal(clampTimelineView({ start: 0, zoom: 1000 }).zoom, MAX_TIMELINE_ZOOM);
+  assert.deepEqual(clampTimelineView({ start: Number.NaN, zoom: Number.NaN }), { start: 0, zoom: 1 });
+  // Zooming out at the edge of a zoomed view cannot push it past the end.
+  const out = zoomTimelineView({ start: 0.75, zoom: 4 }, 2, 1);
+  assert.deepEqual(out, { start: 0.5, zoom: 2 });
+});
+
+test('a zoomed view pans by rail heights and stops at the ends', () => {
+  const view = { start: 0.5, zoom: 4 };
+  assert.deepEqual(panTimelineView(view, 0.5), { start: 0.625, zoom: 4 });
+  assert.deepEqual(panTimelineView(view, 10), { start: 0.75, zoom: 4 });
+  assert.deepEqual(panTimelineView(view, -10), { start: 0, zoom: 4 });
+  assert.deepEqual(panTimelineView(FIT_TIMELINE_VIEW, 1), FIT_TIMELINE_VIEW);
+});
+
+test('a zoomed view moves to the part on screen only when that part has left it', () => {
+  const view = { start: 0.25, zoom: 4 };
+  assert.equal(viewShowingBand(view, { top: 0.3, bottom: 0.4 }), view);
+  const moved = viewShowingBand(view, { top: 0.8, bottom: 0.9 });
+  assert.equal(moved.zoom, 4);
+  assert.ok(Math.abs(moved.start - 0.725) < 1e-9, `start ${moved.start}`);
+  assert.equal(viewShowingBand(FIT_TIMELINE_VIEW, { top: 0.8, bottom: 0.9 }), FIT_TIMELINE_VIEW);
+});
+
+test('a zoomed rail draws only the marks in its window, spread over the rail', () => {
+  const entries = Array.from({ length: 100 }, (_, i) => ({ key: `k${i}`, position: i / 100 }) as ChatTimelineEntry);
+  const marks = bucketMarks(entries, 400, { start: 0.5, zoom: 4 });
+  // Positions 0.50 to 0.75: the window and both its edges.
+  assert.equal(marks.length, 26);
+  assert.equal(marks[0].entry.key, 'k50');
+  assert.equal(marks[0].top, 0);
+  assert.ok(Math.abs(marks[1].top - 16) < 1e-9);
+});
+
+test('labels keep one line apart and start from the oldest mark', () => {
+  const marks = [0, 5, 20, 30, 39, 60].map((top) => ({ top }));
+  assert.deepEqual(labelledMarks(marks, 18).map((mark) => mark.top), [0, 20, 39, 60]);
+  assert.deepEqual(labelledMarks([], 18), []);
 });
