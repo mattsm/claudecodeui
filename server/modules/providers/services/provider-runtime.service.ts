@@ -128,7 +128,7 @@ export function createProviderRuntimeService(
         try {
           return await provider.runtime.listHeldSessions?.() ?? [];
         } catch (error) {
-          console.warn(`[Runtime] Could not list held ${provider.id} processes:`, errorMessage(error));
+          console.error(`[Runtime] Could not list held ${provider.id} processes; their chats are not taken over:`, errorMessage(error));
           return [];
         }
       }));

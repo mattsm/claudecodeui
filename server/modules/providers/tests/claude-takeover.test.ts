@@ -18,6 +18,7 @@ import {
   listClaudeSDKBackgroundWork,
   listHeldClaudeSessions,
   queryClaudeSDK,
+  steerClaudeSDKSession,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
 import type { AnyRecord, NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
 
@@ -47,9 +48,30 @@ process.stdin.on('data', (chunk) => {
     buffered = buffered.slice(nl + 1);
     const message = JSON.parse(line);
     if (message.type !== 'user') continue;
-    if (message.uuid) out({ type: 'user', isReplay: true, uuid: message.uuid, parent_tool_use_id: null, message: message.message });
     const text = typeof message.message.content === 'string' ? message.message.content : '';
-    if (text === 'begin turn') {
+    if (text === 'steer me') {
+      // Read at the next tool-call boundary, a little later.
+      setTimeout(() => {
+        out({ type: 'user', isReplay: true, uuid: message.uuid, parent_tool_use_id: null, message: message.message });
+        out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'steered answer' }] } });
+        out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
+      }, Number(process.env.GAP_MS));
+      continue;
+    }
+    if (message.uuid) out({ type: 'user', isReplay: true, uuid: message.uuid, parent_tool_use_id: null, message: message.message });
+    if (text === 'long turn') {
+      out({ type: 'system', subtype: 'init' });
+      out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] } });
+    } else if (text === 'wakeup turn') {
+      out({ type: 'system', subtype: 'init' });
+      out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 'tu2', name: 'ScheduleWakeup', input: { delaySeconds: 600, reason: 'check later', prompt: 'wake' } },
+      ] } });
+      setTimeout(() => {
+        out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'wakeup set' }] } });
+        out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
+      }, Number(process.env.GAP_MS));
+    } else if (text === 'begin turn') {
       out({ type: 'system', subtype: 'init' });
       out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [
         { type: 'tool_use', id: 'tu1', name: 'Agent', input: { description: 'Long essay', prompt: 'write', run_in_background: true } },
@@ -188,7 +210,7 @@ test('a turn whose server died goes on under the server that takes its process o
     const first = createBridge(cli, dir);
     const firstWriter = createWriter();
     const firstRun = queryClaudeSDK('begin turn', {
-      sessionId: SESSION_ID, cwd: dir, permissionMode: 'acceptEdits', sessionSummary: 'Takeover chat',
+      sessionId: SESSION_ID, cwd: dir, permissionMode: 'acceptEdits', sessionSummary: 'Takeover chat', unattended: false,
     }, firstWriter.writer as never, createContext(first.createQuery));
 
     await waitFor(async () => {
@@ -202,6 +224,7 @@ test('a turn whose server died goes on under the server that takes its process o
     assert.equal(stored.meta.userId, null);
     assert.equal(stored.meta.options.permissionMode, 'acceptEdits');
     assert.equal(stored.meta.options.cwd, dir);
+    assert.equal(stored.meta.options.unattended, false);
 
     // The first server dies: its connection drops, nothing is killed. The
     // turn ends while no server is attached.
@@ -270,4 +293,75 @@ test('a run starts its CLI the ordinary way when the holder does not answer', as
     }
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+/** Drops the first server's connection the way a dying server does: no kill, no stdin end. */
+async function dieLikeAServer(bridge: Bridge, run: Promise<void>): Promise<void> {
+  (bridge.process() as unknown as { socket: { destroy(): void } }).socket.destroy();
+  await run;
+}
+
+async function takeOver(cli: string, dir: string) {
+  const [held] = await listHeldClaudeSessions();
+  assert.ok(held, 'no held session to take over');
+  const bridge = createBridge(cli, dir);
+  const writer = createWriter();
+  const run = adoptHeldClaudeSession(held, writer.writer as never, createContext(bridge.createQuery));
+  return { held, bridge, writer, run };
+}
+
+test('work with no task events (a wake-up) keeps the taken-over process held after the turn', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('wakeup turn', { sessionId: 'app-wakeup', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await waitFor(async () => (await listHeldProcesses(socket)).processes[0]?.meta.backgroundWorkPending === true);
+    await dieLikeAServer(first, firstRun);
+
+    const { writer, run } = await takeOver(cli, dir);
+    await waitFor(() => sentText(writer.sent, 'wakeup set'));
+    await waitFor(() => writer.sent.some((message) => message.kind === 'complete'));
+    // Held for the wake-up, not let go: the process still takes a message.
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    assert.equal((await listHeldProcesses(socket)).processes[0]?.stdinEnded, false);
+    assert.equal(await deliverToHeldClaudeSDKSession('app-wakeup', 'hello again', { messageId: MESSAGE_ID }), true);
+    await waitFor(() => sentText(writer.sent, 'answer'));
+    // As without a takeover, a wake-up holds the process only up to the next turn's end.
+    await run;
+  });
+});
+
+test('a steered message the CLI had not read yet shows when it is read after a takeover', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('long turn', { sessionId: 'app-steer', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await waitFor(async () => (await listHeldProcesses(socket)).processes[0]?.meta.providerSessionId === NATIVE_ID);
+    assert.equal(await steerClaudeSDKSession('app-steer', 'steer me', { messageId: MESSAGE_ID }), true);
+    await waitFor(async () => {
+      const ids = (await listHeldProcesses(socket)).processes[0]?.meta.pendingSteerIds;
+      return Array.isArray(ids) && ids.includes(MESSAGE_ID);
+    });
+    await dieLikeAServer(first, firstRun);
+
+    const { writer, run } = await takeOver(cli, dir);
+    await waitFor(() => sentText(writer.sent, 'steered answer'));
+    assert.ok(writer.sent.some((message) => JSON.stringify(message).includes('steer me')), 'the steered message was not shown');
+    await waitFor(() => writer.sent.some((message) => message.kind === 'complete'));
+    await run;
+  });
+});
+
+test('a new turn ends a held process for the same chat that no server took over', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('long turn', { sessionId: 'app-stale', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await waitFor(async () => (await listHeldProcesses(socket)).processes.length === 1);
+    const [stale] = (await listHeldProcesses(socket)).processes;
+    await dieLikeAServer(first, firstRun);
+
+    // No takeover happened; the user sends the next message.
+    const second = createBridge(cli, dir);
+    const secondRun = queryClaudeSDK('hello again', { sessionId: 'app-stale', cwd: dir }, createWriter().writer as never, createContext(second.createQuery));
+    await waitFor(async () => (await listHeldProcesses(socket)).processes.find((entry) => entry.id === stale.id)?.exited?.signal === 'SIGTERM');
+    await secondRun;
+  });
 });

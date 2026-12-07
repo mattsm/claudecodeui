@@ -152,3 +152,25 @@ test('a session that already has a run here is not taken over again', async () =
     assert.equal(adoptions.length, 0);
   });
 });
+
+test('a session\'s next run keeps counting from its last seq, so a reconnect still replays it', async () => {
+  await withGateway([heldSession('chat-holding-work', false)], async ({ adoptions, dependencies }) => {
+    await adoptHeldChatRuns(dependencies);
+    const adopted = chatRunRegistry.getRun('chat-holding-work');
+    assert.ok(adopted);
+    adoptions[0].writer.send({ kind: 'text', role: 'assistant', content: 'agent reported', sessionId: 'native', provider: 'claude' } as never);
+    const seenByTab = adopted.lastSeq;
+
+    // The next turn is an ordinary run; the tab still holds the adopted run's seq.
+    const next = chatRunRegistry.startRun({
+      appSessionId: 'chat-holding-work', provider: 'claude', providerSessionId: null, connection: null, userId: 1,
+    });
+    assert.ok(next);
+    next.writer.send({ kind: 'text', role: 'assistant', content: 'next turn', sessionId: 'native', provider: 'claude' } as never);
+    assert.ok(next.lastSeq > seenByTab);
+    assert.deepEqual(
+      chatRunRegistry.replayEvents('chat-holding-work', seenByTab).map((event) => event.content),
+      ['next turn'],
+    );
+  });
+});

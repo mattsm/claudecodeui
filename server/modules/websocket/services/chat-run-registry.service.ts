@@ -60,6 +60,14 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 5000;
 const runs = new Map<string, ChatRun>();
 
 /**
+ * The highest `seq` each session has sent, kept after its run is evicted. A
+ * tab keeps the highest `seq` it saw and sends it with `chat.subscribe` after a
+ * reconnect, so a session's next run continues from here: starting again at 1
+ * would make the replay skip every event of the new run up to that number.
+ */
+const sessionSeqFloor = new Map<string, number>();
+
+/**
  * Answers whether a completed run must stay registered a while longer. Set by
  * the composition root to the provider runtimes' background-work check: a
  * session whose turn ended but whose agents, workflows or commands are still
@@ -110,6 +118,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   }
 
   run.lastSeq += 1;
+  if (run.lastSeq > (sessionSeqFloor.get(run.appSessionId) ?? 0)) {
+    sessionSeqFloor.set(run.appSessionId, run.lastSeq);
+  }
 
   const outbound: NormalizedMessage = {
     ...message,
@@ -277,7 +288,7 @@ export const chatRunRegistry = {
       return null;
     }
 
-    return registerRun({ ...input, status: 'running', firstSeq: 0 });
+    return registerRun({ ...input, status: 'running', firstSeq: sessionSeqFloor.get(input.appSessionId) ?? 0 });
   },
 
   /**
@@ -303,7 +314,7 @@ export const chatRunRegistry = {
       ...input,
       connection: null,
       status: input.running ? 'running' : 'completed',
-      firstSeq: Date.now(),
+      firstSeq: Math.max(Date.now(), sessionSeqFloor.get(input.appSessionId) ?? 0),
     });
     if (!input.running) {
       run.completedAt = Date.now();
@@ -409,5 +420,6 @@ export const chatRunRegistry = {
    */
   clearAll(): void {
     runs.clear();
+    sessionSeqFloor.clear();
   },
 };

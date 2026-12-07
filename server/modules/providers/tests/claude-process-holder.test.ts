@@ -22,7 +22,7 @@ import {
 const HOLDER_SCRIPT = path.resolve('scripts/holder/cloudcli-holder.mjs');
 
 // Answers each stdin line with `{"echo": LINE}`; "burst N" prints N numbered
-// lines; after "stubborn" it no longer exits when stdin ends.
+// lines; "emit X" prints X; after "stubborn" it no longer exits when stdin ends.
 const FAKE_CLI = `
 let buffered = '';
 let stubborn = false;
@@ -35,7 +35,9 @@ process.stdin.on('data', (chunk) => {
     buffered = buffered.slice(nl + 1);
     const burst = /^burst (\\d+)$/.exec(line);
     const later = /^exit-later (\\d+)$/.exec(line);
-    if (later) {
+    if (line.startsWith('emit ')) {
+      process.stdout.write(line.slice(5) + '\\n');
+    } else if (later) {
       process.stderr.write('exiting soon\\n');
       setTimeout(() => { process.stdout.write('{"bye":true}\\n'); process.exit(0); }, Number(later[1]));
     } else if (line === 'stubborn') {
@@ -276,5 +278,74 @@ test('attaching to a process the holder does not have fails', async () => {
     const held = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'missing' });
     const error = await new Promise<Error>((resolve) => held.once('error', resolve));
     assert.match(error.message, /no process missing/);
+  });
+});
+
+test('a spawn that throws fails only its own request, and the holder keeps the others', async () => {
+  await withHolder({}, async (harness) => {
+    const survivor = spawnFake(harness, 'survivor');
+    const survivorLines = collectStdout(survivor);
+    survivor.stdin.write('ping\n');
+    await waitFor(() => survivorLines.length === 1);
+
+    // A NUL byte in an argument makes spawn() throw instead of emitting 'error'.
+    const broken = createHeldClaudeProcess(harness.socket, {
+      op: 'spawn',
+      id: 'broken',
+      spawn: {
+        command: process.execPath,
+        args: [harness.cli, 'bad\u0000arg'],
+        cwd: harness.dir,
+        env: { PATH: process.env.PATH },
+        signal: new AbortController().signal,
+      },
+      meta: {},
+    });
+    const error = await new Promise<Error>((resolve) => broken.once('error', resolve));
+    assert.ok(error.message.length > 0);
+
+    const { processes } = await listHeldProcesses(harness.socket);
+    assert.deepEqual(processes.map((entry) => entry.id), ['survivor']);
+    survivor.stdin.write('still here\n');
+    await waitFor(() => survivorLines.length === 2);
+    survivor.stdin.end();
+    await new Promise((resolve) => survivor.once('exit', resolve));
+  });
+});
+
+test('an elicitation nobody answered is handed to the next server, and an answer clears it', async () => {
+  await withHolder({}, async (harness) => {
+    const request = JSON.stringify({
+      type: 'control_request',
+      request_id: 'elicit-1',
+      request: { subtype: 'elicitation', mcp_server_name: 'asks', message: 'Pick one' },
+    });
+    const first = spawnFake(harness, 'p-elicit');
+    const firstLines = collectStdout(first);
+    first.stdin.write(`emit ${request}\n`);
+    await waitFor(() => firstLines.some((line) => line === request));
+    await waitFor(async () => {
+      const [entry] = (await listHeldProcesses(harness.socket)).processes;
+      return Array.isArray(entry?.meta.openElicitations) && entry.meta.openElicitations.length === 1;
+    });
+    dropConnection(first);
+    await waitFor(async () => (await listHeldProcesses(harness.socket)).processes[0]?.attached === false);
+
+    const [entry] = (await listHeldProcesses(harness.socket)).processes;
+    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p-elicit' }, {
+      openElicitations: entry.meta.openElicitations as string[],
+    });
+    const secondLines = collectStdout(second);
+    await waitFor(() => secondLines.length >= 1);
+    // Handed over once, even though the holder may replay the same line.
+    assert.equal(secondLines.filter((line) => line === request).length, 1);
+
+    second.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'elicit-1', response: { action: 'decline' } } })}\n`);
+    await waitFor(async () => {
+      const [after] = (await listHeldProcesses(harness.socket)).processes;
+      return Array.isArray(after?.meta.openElicitations) && after.meta.openElicitations.length === 0;
+    });
+    second.stdin.end();
+    await new Promise((resolve) => second.once('exit', resolve));
   });
 });

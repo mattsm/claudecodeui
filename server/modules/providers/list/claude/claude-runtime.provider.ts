@@ -32,6 +32,7 @@ import {
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import {
   createHeldClaudeProcess,
+  killHeldProcess,
   listHeldProcesses,
   readHolderSocketPath,
   type HeldClaudeProcess,
@@ -1697,8 +1698,13 @@ const ownedHeldProcessIds = new Set<string>();
 
 // What a run needs again when a later server takes its held process over.
 const HELD_RUN_OPTION_KEYS = [
-  'cwd', 'projectPath', 'effort', 'permissionMode', 'toolsSettings', 'sessionSummary', 'enforcePermissionMode',
+  'cwd', 'projectPath', 'effort', 'permissionMode', 'toolsSettings', 'sessionSummary', 'enforcePermissionMode', 'unattended',
 ] as const;
+
+/** Reads a list of strings stored on the holder, or null when there is none. */
+function readStringList(value: unknown): string[] | null {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : null;
+}
 
 function pickHeldRunOptions(options: AnyRecord, model: unknown): AnyRecord {
   const picked: AnyRecord = {};
@@ -1852,6 +1858,17 @@ async function queryClaudeSDK(
     if (typeof adopting.meta.providerSessionId === 'string' && adopting.meta.providerSessionId) {
       capturedSessionId = adopting.meta.providerSessionId;
     }
+    // Restored together: the second decides whether the first counts.
+    backgroundWorkPending = adopting.meta.backgroundWorkPending === true;
+    sawTaskEventThisTurn = adopting.meta.sawTaskEventThisTurn === true;
+    // Steered messages the CLI had not read yet: it still has them queued.
+    for (const id of readStringList(adopting.meta.pendingSteerIds) ?? []) {
+      pendingSteerIds.add(id);
+      steeredMessageIds.add(id);
+    }
+    for (const id of readStringList(adopting.meta.deliveredTurnIds) ?? []) {
+      deliveredTurnIds.add(id);
+    }
   }
 
   // Stores what the next server needs to take this process over. Sent only
@@ -1866,6 +1883,13 @@ async function queryClaudeSDK(
       turnActive: !turnCompleteSent,
       heldSince: heldForBackgroundWork ? holdStartedAt : null,
       tasks: key ? backgroundWork.outstanding(key) : [],
+      backgroundWorkPending,
+      sawTaskEventThisTurn,
+      pendingSteerIds: Array.from(pendingSteerIds),
+      deliveredTurnIds: Array.from(deliveredTurnIds),
+      // Grows when a prompt is answered with "always allow".
+      allowedTools: resolvedSdkOptions?.allowedTools ?? null,
+      disallowedTools: resolvedSdkOptions?.disallowedTools ?? null,
     };
     const serialized = JSON.stringify(state);
     if (serialized !== held.lastState) {
@@ -1957,6 +1981,25 @@ async function queryClaudeSDK(
     idleReleaseTimer?.unref?.();
   };
 
+  // Ends a hold that began at `startedAt` once the hard ceiling has passed,
+  // even while the work keeps reporting and resetting the silence timer.
+  const armHardCeiling = (startedAt: number) => {
+    if (hardCeilingTimer) {
+      clearTimeout(hardCeilingTimer);
+      hardCeilingTimer = null;
+    }
+    if (CLI_BG_HARD_CEILING_MS <= 0) {
+      return;
+    }
+    hardCeilingTimer = setTimeout(() => {
+      hardCeilingTimer = null;
+      if (heldForBackgroundWork && holdStartedAt === startedAt) {
+        maybeReleasePromptStream(true);
+      }
+    }, Math.max(0, startedAt + CLI_BG_HARD_CEILING_MS - Date.now()));
+    hardCeilingTimer.unref?.();
+  };
+
   // Hoisted above the try so the catch's cleanup can tell whether this run
   // still owns the activeSessions entry (or was superseded by a newer run).
   let queryInstance: ClaudeQuery | null = null;
@@ -2017,6 +2060,9 @@ async function queryClaudeSDK(
     } else if (afterTurn) {
       deliveredTurnIds.add(messageId);
     }
+    if (pushed) {
+      publishHeldState();
+    }
     return pushed;
   };
 
@@ -2036,6 +2082,11 @@ async function queryClaudeSDK(
       effortModels,
     });
     resolvedSdkOptions = sdkOptions;
+    if (adopting) {
+      // Includes what the earlier server added for "always allow" answers.
+      sdkOptions.allowedTools = readStringList(adopting.meta.allowedTools) ?? sdkOptions.allowedTools;
+      sdkOptions.disallowedTools = readStringList(adopting.meta.disallowedTools) ?? sdkOptions.disallowedTools;
+    }
 
     const mcpServers = await loadMcpConfig(options.cwd);
     if (mcpServers) {
@@ -2051,8 +2102,20 @@ async function queryClaudeSDK(
     let spawnThroughHolder = Boolean(adopting);
     if (!adopting && holderSocket && sessionKey()) {
       try {
-        await listHeldProcesses(holderSocket);
+        const { processes } = await listHeldProcesses(holderSocket);
         spawnThroughHolder = true;
+        // A process an earlier server left for this chat that no server took
+        // over. This turn replaces it, as it would a process held here, so the
+        // chat never has two CLIs writing its transcript.
+        for (const stale of processes) {
+          if (stale.meta?.appSessionId === sessionKey() && !stale.exited && !stale.attached
+            && !ownedHeldProcessIds.has(stale.id)) {
+            console.warn(`[Claude SDK] Ending held process ${stale.id} that no server took over for session ${sessionKey()}`);
+            await killHeldProcess(holderSocket, stale.id).catch((error) => {
+              console.warn('[Claude SDK] Could not end the held process:', errorMessage(error));
+            });
+          }
+        }
       } catch (error) {
         console.warn('[Claude SDK] Process holder unavailable; starting the CLI as a child of this server:', errorMessage(error));
       }
@@ -2136,8 +2199,11 @@ async function queryClaudeSDK(
                 tasks: [],
               },
             },
-          // The SDK reads stderr only from a process it spawned itself.
-          { onStderr: (data) => stderrChunker?.push(data) },
+          {
+            // The SDK reads stderr only from a process it spawned itself.
+            onStderr: (data) => stderrChunker?.push(data),
+            openElicitations: adopting ? readStringList(adopting.meta.openElicitations) ?? [] : [],
+          },
         );
         ownedHeldProcessIds.add(processId);
         held.lastState = '';
@@ -2309,6 +2375,7 @@ async function queryClaudeSDK(
           if (Array.isArray(sdkOptions.disallowedTools)) {
             sdkOptions.disallowedTools = sdkOptions.disallowedTools.filter((entry: string) => entry !== decision.rememberEntry);
           }
+          publishHeldState();
         }
         return { behavior: 'allow', updatedInput: decision.updatedInput ?? input };
       }
@@ -2354,6 +2421,7 @@ async function queryClaudeSDK(
         // The turn had ended; the process was held for its background work.
         heldForBackgroundWork = true;
         holdStartedAt = typeof adopting.meta.heldSince === 'number' ? adopting.meta.heldSince : Date.now();
+        armHardCeiling(holdStartedAt);
         scheduleRelease();
       }
     }
@@ -2411,21 +2479,8 @@ async function queryClaudeSDK(
       sawTaskEventThisTurn = false;
       if (holdForTurn) {
         if (!heldForBackgroundWork) {
-          const startedAt = Date.now();
-          holdStartedAt = startedAt;
-          if (hardCeilingTimer) {
-            clearTimeout(hardCeilingTimer);
-            hardCeilingTimer = null;
-          }
-          if (CLI_BG_HARD_CEILING_MS > 0) {
-            hardCeilingTimer = setTimeout(() => {
-              hardCeilingTimer = null;
-              if (heldForBackgroundWork && holdStartedAt === startedAt) {
-                maybeReleasePromptStream(true);
-              }
-            }, CLI_BG_HARD_CEILING_MS);
-            hardCeilingTimer.unref?.();
-          }
+          holdStartedAt = Date.now();
+          armHardCeiling(holdStartedAt);
         }
         heldForBackgroundWork = true;
         scheduleRelease();
@@ -3216,7 +3271,20 @@ async function listHeldClaudeSessions(): Promise<HeldChatSession[]> {
   if (!socketPath) {
     return [];
   }
-  const { processes } = await listHeldProcesses(socketPath);
+  // Read once at startup, so a busy event loop or a slow holder gets more
+  // than one chance; a failure here leaves every held chat without a server.
+  let processes: HeldProcessSummary[] = [];
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      ({ processes } = await listHeldProcesses(socketPath, 5000));
+      break;
+    } catch (error) {
+      if (attempt >= 3) {
+        throw error;
+      }
+      await new Promise((resolve) => { setTimeout(resolve, attempt * 1000); });
+    }
+  }
   const sessions: HeldChatSession[] = [];
   for (const entry of processes) {
     const meta = entry.meta ?? {};

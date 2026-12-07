@@ -98,6 +98,44 @@ export function listHeldProcesses(
   });
 }
 
+/**
+ * Asks the holder to end one process (SIGTERM, then SIGKILL after 5 s).
+ * Resolves whether the holder had it. Used by the Claude runtime when a new
+ * turn starts for a chat whose held process no server took over.
+ */
+export function killHeldProcess(socketPath: string, id: string, timeoutMs = HOLDER_LIST_TIMEOUT_MS): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(socketPath);
+    let received = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('The process holder did not answer.'));
+    }, timeoutMs);
+    socket.setEncoding('utf8');
+    socket.on('connect', () => {
+      socket.write(`${JSON.stringify({ op: 'kill', v: HOLDER_PROTOCOL_VERSION, id, signal: 'SIGTERM' })}\n`);
+    });
+    socket.on('data', (chunk: string) => {
+      received += chunk;
+      const newline = received.indexOf('\n');
+      if (newline < 0) {
+        return;
+      }
+      clearTimeout(timer);
+      socket.destroy();
+      try {
+        resolve(Boolean((JSON.parse(received.slice(1, newline)) as AnyRecord).found));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    socket.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
 type HeldProcessRequest =
   | { op: 'spawn'; id: string; spawn: SpawnOptions; meta: AnyRecord }
   | { op: 'attach'; id: string };
@@ -105,7 +143,45 @@ type HeldProcessRequest =
 type HeldProcessHooks = {
   /** Receives the process's stderr, which the SDK only reads from its own spawn. */
   onStderr?: (data: string) => void;
+  /**
+   * Elicitation requests the previous server had not answered (its
+   * `openElicitations` meta). The SDK does not ask for these again on its
+   * own, so they are handed to it first, as if the CLI had just sent them.
+   */
+  openElicitations?: string[];
 };
+
+/** The request id of an MCP elicitation the CLI sends, or null for any other line. */
+function readElicitationRequestId(line: string): string | null {
+  if (!line.includes('"elicitation"') || !line.includes('"control_request"')) {
+    return null;
+  }
+  try {
+    const message = JSON.parse(line) as AnyRecord;
+    return message.type === 'control_request' && message.request?.subtype === 'elicitation'
+      && typeof message.request_id === 'string'
+      ? message.request_id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The request id a control response or cancel line settles, or null. */
+function readSettledRequestId(line: string): string | null {
+  if (!line.includes('"control_response"') && !line.includes('"control_cancel_request"')) {
+    return null;
+  }
+  try {
+    const message = JSON.parse(line) as AnyRecord;
+    const id = message.type === 'control_response' ? message.response?.request_id
+      : message.type === 'control_cancel_request' ? message.request_id
+        : null;
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * A Claude Code process held by the holder, shaped as the SDK's
@@ -133,6 +209,8 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
   private lastSeq = 0;
   private ackScheduled = false;
   private exited = false;
+  // Elicitation requests the CLI sent that nothing has answered yet, by id.
+  private readonly openElicitations = new Map<string, string>();
 
   constructor(socketPath: string, request: HeldProcessRequest, hooks: HeldProcessHooks = {}) {
     super();
@@ -171,6 +249,13 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
       },
     });
 
+    for (const line of hooks.openElicitations ?? []) {
+      const id = readElicitationRequestId(line);
+      if (id) {
+        this.openElicitations.set(id, line);
+        this.stdout.write(`${line}\n`);
+      }
+    }
     this.socket.on('data', (chunk: string) => this.readFrames(chunk));
     this.socket.on('error', (error) => {
       if (!this.exited && this.lastSeq === 0 && this.pid === null) {
@@ -216,6 +301,10 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
       if (!this.socket.destroyed) {
         this.socket.write(`>${line}\n`);
       }
+      const settled = readSettledRequestId(line);
+      if (settled && this.openElicitations.delete(settled)) {
+        this.publishOpenElicitations();
+      }
       newline = this.stdinPartial.indexOf('\n');
     }
   }
@@ -259,7 +348,26 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
       return;
     }
     this.lastSeq = seq;
-    this.stdout.write(`${line.slice(space + 1)}\n`);
+    const output = line.slice(space + 1);
+    const elicitationId = readElicitationRequestId(output);
+    if (elicitationId) {
+      // Already handed over from the previous server's record.
+      if (this.openElicitations.has(elicitationId)) {
+        return;
+      }
+      this.openElicitations.set(elicitationId, output);
+      this.publishOpenElicitations();
+    } else {
+      const cancelled = readSettledRequestId(output);
+      if (cancelled && this.openElicitations.delete(cancelled)) {
+        this.publishOpenElicitations();
+      }
+    }
+    this.stdout.write(`${output}\n`);
+  }
+
+  private publishOpenElicitations(): void {
+    this.updateMeta({ openElicitations: Array.from(this.openElicitations.values()) });
   }
 
   private readControl(message: AnyRecord): void {
