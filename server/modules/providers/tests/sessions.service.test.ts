@@ -196,6 +196,50 @@ test('history pages are sliced from the cached full transcript and see appended 
   }
 });
 
+test('user prompts list every user turn with its index in the whole transcript', { concurrency: false }, async () => {
+  const transcriptDirectory = await mkdtemp(path.join(os.tmpdir(), 'sessions-service-prompts-'));
+  const sessionId = 'claude-prompts-session';
+  const transcriptPath = path.join(transcriptDirectory, `${sessionId}.jsonl`);
+
+  try {
+    await withIsolatedDatabase(async () => {
+      const rows = [
+        claudeTextRow(sessionId, 'user', 'first question', 0),
+        claudeTextRow(sessionId, 'assistant', 'first answer', 1),
+        claudeTextRow(sessionId, 'user', '<task-notification>\n<task-id>a1</task-id>', 2),
+        claudeTextRow(sessionId, 'assistant', 'noted', 3),
+        claudeTextRow(sessionId, 'user', `second ${'x'.repeat(700)}`, 4),
+      ];
+      await writeFile(transcriptPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+      sessionsDb.createSession(
+        sessionId,
+        'claude',
+        '/tmp/prompts-project',
+        'Prompts conversation',
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:10.000Z',
+        transcriptPath,
+      );
+
+      const result = await sessionsService.listUserPrompts(sessionId);
+      assert.equal(result.total, 5);
+      assert.deepEqual(result.prompts.map((prompt) => prompt.index), [0, 4]);
+      assert.equal(result.prompts[0].text, 'first question');
+      assert.equal(result.prompts[0].anchorId, 'row-0');
+      assert.equal(result.prompts[0].truncated, false);
+      assert.equal(result.prompts[1].text.length, 600);
+      assert.equal(result.prompts[1].truncated, true);
+
+      // The indexes count what a history page counts, so a page fetched at
+      // `total - index` rows from the end starts at that prompt.
+      const page = await sessionsService.fetchHistory(sessionId, { limit: result.total - result.prompts[0].index, offset: 0 });
+      assert.equal(page.messages[0].content, 'first question');
+    });
+  } finally {
+    await rm(transcriptDirectory, { recursive: true, force: true });
+  }
+});
+
 /**
  * Stands in for the provider registry with one provider per id, each with the
  * runtime given — the seam through which a runtime's background work reaches

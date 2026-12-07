@@ -1222,10 +1222,10 @@ export function useChatSessionState({
     isUserScrolledUpRef.current = true;
     setIsUserScrolledUp(true);
 
-    const rowsNeeded = target.total - target.index + REVEAL_CONTEXT_ROWS;
-    const missing = rowsNeeded - messagesOffsetRef.current;
+    // Rows from the end of the transcript to the target, itself included.
+    const missing = target.total - target.index - messagesOffsetRef.current;
     if (missing > 0 && hasMoreMessages && !allMessagesLoadedRef.current) {
-      await loadOlderMessages(container, Math.max(missing, OLDER_MESSAGES_PAGE_SIZE));
+      await loadOlderMessages(container, Math.max(missing + REVEAL_CONTEXT_ROWS, OLDER_MESSAGES_PAGE_SIZE));
     }
     if (activeSessionIdRef.current !== sessionId) return false;
 

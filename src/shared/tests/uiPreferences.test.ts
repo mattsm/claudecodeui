@@ -41,6 +41,7 @@ test('a fresh install gets the documented defaults', () => {
     voiceEnabled: false,
     backgroundTasksExpanded: false,
     speakSessionNames: false,
+    chatTimeline: true,
   });
 });
 
