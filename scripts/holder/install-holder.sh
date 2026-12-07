@@ -10,6 +10,13 @@
 # running. Restarting the holder itself ends every held chat, so with --start
 # this script restarts it only when the running holder is another version and
 # holds nothing.
+#
+# Environment, for a test copy (the defaults are the live setup):
+#   CLOUDCLI_HOLDER_UNIT        holder unit name (cloudcli-holder)
+#   CLOUDCLI_UNIT               CloudCLI unit the holder starts before (cloudcli)
+#   CLOUDCLI_SYSTEMD_USER_DIR   where the unit file goes ($HOME/.config/systemd/user)
+#   CLOUDCLI_HOLDER_SOCKET      socket path ($XDG_RUNTIME_DIR/cloudcli-holder/holder.sock)
+#   CLOUDCLI_HOLDER_MEMORY_MAX  MemoryMax= for the unit (none)
 set -euo pipefail
 
 node="${1:-}"
@@ -20,8 +27,10 @@ version="$(sed -n "s/^const HOLDER_VERSION = '\(.*\)';$/\1/p" "$here/cloudcli-ho
 
 dest="$HOME/.local/share/cloudcli/holder"
 script="$dest/cloudcli-holder-$version.mjs"
-unit="$HOME/.config/systemd/user/cloudcli-holder.service"
-socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cloudcli-holder/holder.sock"
+holder_unit="${CLOUDCLI_HOLDER_UNIT:-cloudcli-holder}.service"
+unit="${CLOUDCLI_SYSTEMD_USER_DIR:-$HOME/.config/systemd/user}/$holder_unit"
+socket="${CLOUDCLI_HOLDER_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cloudcli-holder/holder.sock}"
+memory_max="${CLOUDCLI_HOLDER_MEMORY_MAX:+MemoryMax=$CLOUDCLI_HOLDER_MEMORY_MAX}"
 
 mkdir -p "$dest" "$(dirname "$unit")"
 if [[ -f "$script" ]] && ! cmp -s "$here/cloudcli-holder.mjs" "$script"; then
@@ -33,7 +42,7 @@ install -m 0644 "$here/cloudcli-holder.mjs" "$script"
 cat > "$unit.new" <<EOF
 [Unit]
 Description=CloudCLI process holder (Claude chats that outlive a CloudCLI restart)
-Before=cloudcli.service
+Before=${CLOUDCLI_UNIT:-cloudcli}.service
 
 [Service]
 Type=simple
@@ -43,6 +52,7 @@ RestartSec=3
 # One CLI killed for memory must not stop the others.
 OOMPolicy=continue
 TimeoutStopSec=15
+$memory_max
 
 [Install]
 WantedBy=default.target
@@ -50,7 +60,7 @@ EOF
 
 mv "$unit.new" "$unit"
 systemctl --user daemon-reload
-systemctl --user enable cloudcli-holder.service >/dev/null
+systemctl --user enable "$holder_unit" >/dev/null
 
 # "VERSION COUNT" from the running holder: its version and its live processes.
 running_holder() {
@@ -66,7 +76,7 @@ running_holder() {
 }
 
 if [[ "${2:-}" == --start ]]; then
-  if systemctl --user is-active --quiet cloudcli-holder.service; then
+  if systemctl --user is-active --quiet "$holder_unit"; then
     read -r running held <<< "$(running_holder)" || true
     if [[ "${running:-}" != "$version" ]]; then
       if [[ -z "${running:-}" || "${held:-}" != 0 ]]; then
@@ -74,10 +84,10 @@ if [[ "${2:-}" == --start ]]; then
         echo "Run this again with --start when CloudCLI is idle." >&2
         exit 1
       fi
-      systemctl --user restart cloudcli-holder.service
+      systemctl --user restart "$holder_unit"
     fi
   else
-    systemctl --user start cloudcli-holder.service
+    systemctl --user start "$holder_unit"
   fi
 fi
 
