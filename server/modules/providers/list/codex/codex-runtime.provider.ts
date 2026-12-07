@@ -9,10 +9,17 @@
  *
  * - codexRuntime.run(command, options, writer, context) - Execute a streamed prompt
  * - codexRuntime.abort(sessionId) - Cancel an active session
+ *
+ * With the process holder on (CLOUDCLI_HOLDER_SOCKET), a chat turn's `codex
+ * exec` is started by the holder instead of the SDK, so it outlives a
+ * CloudCLI restart; the next CloudCLI reads the rest of its output and
+ * finishes the turn (`listHeldSessions`, `adopt`).
  */
 
+import crypto from 'node:crypto';
+
 import { Codex } from '@openai/codex-sdk';
-import type { ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
+import type { Input, ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
 
 import {
   appendFilesInputTag,
@@ -22,23 +29,101 @@ import {
   createNormalizedMessage,
 } from '@/shared/index.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
+import {
+  createHeldProcess,
+  killHeldProcess,
+  listHeldProcesses,
+  listHeldProcessesForAdoption,
+  readHolderSocketPath,
+  type HeldProcess,
+} from '@/modules/providers/shared/process-holder/process-holder.client.js';
 import type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/index.js';
 // Not re-exported through the `@/shared/index.js` barrel yet (same seam the
 // Claude side-question provider already uses), so imported directly.
-import type { SideQuestionOutcome, SideQuestionRequest, SideQuestionSink } from '@/shared/types.js';
+import type {
+  HeldChatSession,
+  HeldProcessSummary,
+  SideQuestionOutcome,
+  SideQuestionRequest,
+  SideQuestionSink,
+} from '@/shared/types.js';
 
 import { codexAppServer } from './codex-app-server.client.js';
 import { createCodexProcessEnv, resolveCodexCli } from './codex-cli.js';
+import { buildCodexExecLaunch, readHeldCodexEvents } from './codex-held-exec.js';
 
 type ActiveCodexSession = {
-  thread: Thread;
-  codex: Codex;
+  /** Null when the turn's `codex exec` runs in the process holder. */
+  thread: Thread | null;
+  codex: Codex | null;
   status: 'running' | 'aborted' | 'completed';
   abortController: AbortController;
   startedAt: string;
 };
 
 const activeCodexSessions = new Map<string, ActiveCodexSession>();
+
+// Held `codex exec` processes this CloudCLI reads, by holder id, so startup
+// adoption and a new turn's cleanup never take one a run here already has.
+const ownedHeldProcessIds = new Set<string>();
+
+/** What a held turn needs again when a later CloudCLI takes it over. */
+const HELD_RUN_OPTION_KEYS = ['cwd', 'projectPath', 'model', 'effort', 'permissionMode', 'sessionSummary'] as const;
+
+function pickHeldRunOptions(options: AnyRecord): AnyRecord {
+  const picked: AnyRecord = {};
+  for (const key of HELD_RUN_OPTION_KEYS) {
+    if (options[key] !== undefined) {
+      picked[key] = options[key];
+    }
+  }
+  return picked;
+}
+
+/** The held process a run takes over (`options.adoptHeldProcess`), or null. */
+function readAdoptedProcess(value: unknown): HeldProcessSummary | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const candidate = value as HeldProcessSummary;
+  if (typeof candidate.id !== 'string' || !candidate.id) {
+    return null;
+  }
+  return { ...candidate, meta: candidate.meta && typeof candidate.meta === 'object' ? candidate.meta : {} };
+}
+
+/**
+ * The holder socket when a chat turn's `codex exec` should run in the holder:
+ * the holder is on, answers, and can write the prompt to stdin (holder 1.1.0).
+ * Ends a held process an earlier CloudCLI left for this chat that no CloudCLI
+ * took over, so the chat never has two turns writing its thread.
+ */
+async function prepareHeldExec(appSessionId: string | null): Promise<string | null> {
+  const socketPath = readHolderSocketPath();
+  if (!socketPath || !appSessionId) {
+    return null;
+  }
+  try {
+    const { features, processes } = await listHeldProcesses(socketPath);
+    if (!features.includes('input')) {
+      console.warn('[Codex] The process holder is older than 1.1.0; starting Codex as a child of this CloudCLI');
+      return null;
+    }
+    for (const stale of processes) {
+      if (stale.meta?.appSessionId === appSessionId && !stale.exited && !stale.attached
+        && !ownedHeldProcessIds.has(stale.id)) {
+        console.warn(`[Codex] Ending held process ${stale.id} that no CloudCLI took over for session ${appSessionId}`);
+        await killHeldProcess(socketPath, stale.id).catch((error) => {
+          console.warn('[Codex] Could not end the held process:', error instanceof Error ? error.message : String(error));
+        });
+      }
+    }
+    return socketPath;
+  } catch (error) {
+    console.warn('[Codex] Process holder unavailable; starting Codex as a child of this CloudCLI:', error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
 
 // Codex CLI requires non-whitespace stdin even when --image arguments are
 // present, so attachment-only turns need a small text instruction.
@@ -282,7 +367,16 @@ async function queryCodex(
 
   // Callers pass the stable app session id; the SDK resumes threads with the
   // provider-native id recorded on the session row.
-  const providerSessionId = context.resolveProviderSessionId(sessionId);
+  // A `codex exec` an earlier CloudCLI started in the holder: this run reads
+  // the rest of its turn instead of starting one.
+  const adopting = readAdoptedProcess(options.adoptHeldProcess);
+  if (adopting) {
+    // Owned from here, before any await: a turn sent meanwhile must not end it.
+    ownedHeldProcessIds.add(adopting.id);
+  }
+  const providerSessionId = adopting
+    ? (typeof adopting.meta.providerSessionId === 'string' ? adopting.meta.providerSessionId : null)
+    : context.resolveProviderSessionId(sessionId);
 
   const resolvedModel = await context.resolveResumeModel(sessionId, model);
 
@@ -295,12 +389,13 @@ async function queryCodex(
     ? effort as ModelReasoningEffort
     : undefined;
 
-  let codex: Codex;
-  let thread: Thread;
+  let codex: Codex | null = null;
+  let thread: Thread | null = null;
+  let held: HeldProcess | null = null;
   // Provider-native thread id (starts as the resume id, or is captured from
   // the stream for brand-new sessions).
   let capturedSessionId = providerSessionId;
-  let sessionCreatedSent = false;
+  let sessionCreatedSent = Boolean(adopting);
   // A user abort ends the run on one of two paths (the loop breaks, or the SDK
   // throws its AbortError); either way it is reported as a cancellation.
   const notifyCodexRunAborted = () => {
@@ -328,9 +423,15 @@ async function queryCodex(
     // The SDK finds the bundled CLI by itself; the user's own Codex is handed
     // over with the PATH helpers the SDK would otherwise add for the bundle.
     const cli = resolveCodexCli();
-    codex = cli?.source === 'user'
-      ? new Codex({ codexPathOverride: cli.executablePath, env: createCodexProcessEnv(cli) })
-      : new Codex();
+    const holderSocket = adopting ? readHolderSocketPath() : cli ? await prepareHeldExec(sessionId || null) : null;
+    if (adopting && !holderSocket) {
+      throw new Error('CLOUDCLI_HOLDER_SOCKET is not set; cannot take over a held Codex process.');
+    }
+    if (!holderSocket) {
+      codex = cli?.source === 'user'
+        ? new Codex({ codexPathOverride: cli.executablePath, env: createCodexProcessEnv(cli) })
+        : new Codex();
+    }
 
     const threadOptions: ThreadOptions = {
       workingDirectory,
@@ -341,10 +442,10 @@ async function queryCodex(
       modelReasoningEffort: resolvedEffort,
     };
 
-    if (providerSessionId) {
-      thread = codex.resumeThread(providerSessionId, threadOptions);
-    } else {
-      thread = codex.startThread(threadOptions);
+    if (codex) {
+      thread = providerSessionId
+        ? codex.resumeThread(providerSessionId, threadOptions)
+        : codex.startThread(threadOptions);
     }
 
     const registerSession = (id: string | null) => {
@@ -371,19 +472,46 @@ async function queryCodex(
     const promptWithImageFallback = !promptWithFiles.trim() && normalizedImages.length > 0
       ? CODEX_IMAGE_ONLY_PROMPT
       : promptWithFiles;
-    const turnInput = normalizedImages.length > 0
-      ? buildCodexInputItems(promptWithImageFallback, normalizedImages, workingDirectory)
+    const turnInput: Input = normalizedImages.length > 0
+      ? buildCodexInputItems(promptWithImageFallback, normalizedImages, workingDirectory) as Input
       : promptWithFiles;
-    const streamedTurn = await thread.runStreamed(turnInput, {
-      signal: abortController.signal
-    });
+    let events: AsyncIterable<AnyRecord>;
+    if (thread) {
+      events = (await thread.runStreamed(turnInput, { signal: abortController.signal })).events as AsyncIterable<AnyRecord>;
+    } else {
+      let stderr = '';
+      const onStderr = (data: string) => {
+        stderr = (stderr + data).slice(-8000);
+      };
+      if (adopting) {
+        held = createHeldProcess(holderSocket!, { op: 'attach', id: adopting.id }, { onStderr });
+      } else {
+        const launch = buildCodexExecLaunch(cli!, turnInput, providerSessionId, threadOptions);
+        held = createHeldProcess(holderSocket!, {
+          op: 'spawn',
+          id: crypto.randomUUID(),
+          spawn: launch.spawn,
+          input: launch.prompt,
+          meta: {
+            provider: 'codex',
+            appSessionId: sessionId,
+            userId: ws?.userId ?? null,
+            providerSessionId: capturedSessionId || null,
+            options: pickHeldRunOptions(options),
+          },
+        }, { onStderr });
+      }
+      ownedHeldProcessIds.add(held.id);
+      events = readHeldCodexEvents(held, abortController.signal, () => stderr);
+    }
 
-    for await (const event of streamedTurn.events) {
+    for await (const event of events) {
       // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
       if (event.type === 'thread.started') {
-        const discoveredSessionId = event.thread_id || null;
+        const discoveredSessionId: string | null = typeof event.thread_id === 'string' && event.thread_id ? event.thread_id : null;
         if (discoveredSessionId && !capturedSessionId) {
           capturedSessionId = discoveredSessionId;
+          held?.updateMeta({ providerSessionId: discoveredSessionId });
           registerSession(sessionKey());
 
           if (ws.setSessionId && typeof ws.setSessionId === 'function') {
@@ -462,7 +590,7 @@ async function queryCodex(
       sendMessage(ws, createCompleteMessage({
         provider: 'codex',
         sessionId: capturedSessionId || sessionId || null,
-        actualSessionId: capturedSessionId || thread.id || sessionId || null,
+        actualSessionId: capturedSessionId || thread?.id || sessionId || null,
         exitCode: terminalFailure ? 1 : 0,
       }));
       if (!terminalFailure) {
@@ -520,6 +648,12 @@ async function queryCodex(
     }
 
   } finally {
+    if (held) {
+      ownedHeldProcessIds.delete(held.id);
+    }
+    if (adopting) {
+      ownedHeldProcessIds.delete(adopting.id);
+    }
     // Update session status
     if (sessionKey()) {
       const session = activeCodexSessions.get(sessionKey() || '');
@@ -588,11 +722,60 @@ async function askCodexSideQuestion(
   }
 }
 
+/**
+ * Chats whose `codex exec` an earlier CloudCLI left in the holder, ready for
+ * `adoptHeldCodexSession`. Empty when the holder is off. A process that has
+ * exited is listed while it still has output nobody read.
+ */
+async function listHeldCodexSessions(): Promise<HeldChatSession[]> {
+  const socketPath = readHolderSocketPath();
+  if (!socketPath) {
+    return [];
+  }
+  const sessions: HeldChatSession[] = [];
+  for (const entry of await listHeldProcessesForAdoption(socketPath)) {
+    const meta = entry.meta ?? {};
+    if (meta.provider !== 'codex' || typeof meta.appSessionId !== 'string' || !meta.appSessionId) {
+      continue;
+    }
+    if (ownedHeldProcessIds.has(entry.id) || (entry.exited && entry.buffered === 0)) {
+      continue;
+    }
+    sessions.push({
+      provider: 'codex',
+      appSessionId: meta.appSessionId,
+      providerSessionId: typeof meta.providerSessionId === 'string' ? meta.providerSessionId : null,
+      userId: typeof meta.userId === 'string' || typeof meta.userId === 'number' ? meta.userId : null,
+      turnActive: true,
+      process: entry,
+    });
+  }
+  return sessions;
+}
+
+/** Takes over a held `codex exec`: reads the rest of its turn through `writer`. */
+function adoptHeldCodexSession(
+  session: HeldChatSession,
+  writer: ProviderRuntimeWriter,
+  context: ProviderRuntimeContext,
+): Promise<void> {
+  const runOptions = session.process.meta?.options && typeof session.process.meta.options === 'object'
+    ? session.process.meta.options as AnyRecord
+    : {};
+  return queryCodex('', {
+    ...runOptions,
+    sessionId: session.appSessionId,
+    adoptHeldProcess: session.process,
+  }, writer, context);
+}
+
 /** Used by the providers module's CodexProvider to run and abort SDK turns. */
 export const codexRuntime = {
   run: queryCodex,
   abort: abortCodexSession,
   askSideQuestion: askCodexSideQuestion,
+  listHeldSessions: listHeldCodexSessions,
+  adopt: adoptHeldCodexSession,
 };
 
 /**
