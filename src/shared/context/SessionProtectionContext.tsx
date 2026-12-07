@@ -20,6 +20,7 @@ type RunningSessionApiItem = {
   canInterrupt?: unknown;
   background?: unknown;
   tasks?: unknown;
+  model?: unknown;
 };
 
 type RunningSessionsApiPayload = {
@@ -113,6 +114,8 @@ const parseBackgroundTasks = (value: unknown): BackgroundTaskSummary[] | undefin
       taskType: task.taskType,
       description: task.description,
       ...(typeof task.workflowName === 'string' ? { workflowName: task.workflowName } : {}),
+      ...(typeof task.model === 'string' ? { model: task.model } : {}),
+      ...(typeof task.agentType === 'string' ? { agentType: task.agentType } : {}),
       startedAt: task.startedAt,
       ...(task.nested === true ? { nested: true } : {}),
     });
@@ -156,6 +159,7 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
               canInterrupt: typeof session.canInterrupt === 'boolean' ? session.canInterrupt : undefined,
               background: session.background === true,
               tasks: parseBackgroundTasks(session.tasks),
+              ...(typeof session.model === 'string' && session.model ? { model: session.model } : {}),
             };
           })
           .filter((session): session is NonNullable<typeof session> => Boolean(session)),

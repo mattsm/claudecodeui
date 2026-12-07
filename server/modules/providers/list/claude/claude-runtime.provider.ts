@@ -1368,6 +1368,32 @@ export function createBackgroundWorkTracker() {
    * transcript could show it; it is kept for stopping but flagged `nested`.
    */
   const ownToolUseIds = new Map<string, Set<string>>();
+  /**
+   * What each Agent call asked for, by tool-use id, so the task it starts can
+   * say which model and agent type it runs. Calls made inside an agent are
+   * kept too: their tasks are listed as nested ones.
+   */
+  const agentCalls = new Map<string, Map<string, { model?: string; agentType?: string }>>();
+
+  const rememberAgentCall = (sessionKey: string, block: AnyRecord) => {
+    if (block.name !== 'Agent' && block.name !== 'Task') {
+      return;
+    }
+    const input = block.input && typeof block.input === 'object' ? block.input as AnyRecord : {};
+    const call: { model?: string; agentType?: string } = {};
+    if (typeof input.model === 'string' && input.model.trim()) {
+      call.model = input.model.trim();
+    }
+    if (typeof input.subagent_type === 'string' && input.subagent_type.trim()) {
+      call.agentType = input.subagent_type.trim();
+    }
+    let calls = agentCalls.get(sessionKey);
+    if (!calls) {
+      calls = new Map();
+      agentCalls.set(sessionKey, calls);
+    }
+    calls.set(block.id, call);
+  };
 
   const remove = (sessionKey: string, taskId: string) => {
     const tasks = sessions.get(sessionKey);
@@ -1382,11 +1408,21 @@ export function createBackgroundWorkTracker() {
 
   return {
     apply(sessionKey: string, message: AnyRecord | null | undefined) {
+      if (message?.type === 'assistant' && message.parent_tool_use_id) {
+        const content = message.message?.content;
+        for (const block of Array.isArray(content) ? content : []) {
+          if (block?.type === 'tool_use' && typeof block.id === 'string') {
+            rememberAgentCall(sessionKey, block);
+          }
+        }
+        return;
+      }
       if (message?.type === 'assistant' && !message.parent_tool_use_id) {
         const content = message.message?.content;
         if (Array.isArray(content)) {
           for (const block of content) {
             if (block?.type === 'tool_use' && typeof block.id === 'string') {
+              rememberAgentCall(sessionKey, block);
               let ids = ownToolUseIds.get(sessionKey);
               if (!ids) {
                 ids = new Set<string>();
@@ -1415,6 +1451,13 @@ export function createBackgroundWorkTracker() {
           };
           if (typeof message.workflow_name === 'string') {
             task.workflowName = message.workflow_name;
+          }
+          const call = agentCalls.get(sessionKey)?.get(message.tool_use_id);
+          if (call?.model) {
+            task.model = call.model;
+          }
+          if (call?.agentType) {
+            task.agentType = call.agentType;
           }
           if (!ownToolUseIds.get(sessionKey)?.has(message.tool_use_id)) {
             task.nested = true;
@@ -1454,6 +1497,7 @@ export function createBackgroundWorkTracker() {
     clear(sessionKey: string) {
       sessions.delete(sessionKey);
       ownToolUseIds.delete(sessionKey);
+      agentCalls.delete(sessionKey);
     },
 
     list() {

@@ -646,6 +646,10 @@ export type BackgroundTaskSummary = {
   taskType: string;
   description: string;
   workflowName?: string;
+  /** The model an Agent call asked for; absent when the agent runs on its default. */
+  model?: string;
+  /** The agent type an Agent call named (`subagent_type`), such as `Explore`. */
+  agentType?: string;
   startedAt: number;
   /**
    * The task was launched by a subagent or workflow agent, not by the

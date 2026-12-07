@@ -43,6 +43,8 @@ type RunningSessionEntry = {
   canInterrupt?: boolean;
   statusText?: string;
   tasks?: BackgroundTaskSummary[];
+  /** The model recorded on the session, so a list of running work can say what each chat runs on. */
+  model?: string;
 };
 
 type CreateAppSessionResult = {
@@ -352,6 +354,13 @@ export const sessionsService = {
         ...(owned ? { canInterrupt: true } : { canInterrupt: false, statusText: 'Running in the Claude CLI' }),
       });
       runningById.set(session.session_id, entries[entries.length - 1]);
+    }
+
+    for (const entry of entries) {
+      const model = sessionsDb.getSessionById(entry.sessionId)?.model?.trim();
+      if (model) {
+        entry.model = model;
+      }
     }
 
     return entries;
