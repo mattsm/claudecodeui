@@ -21,6 +21,10 @@
  * the turn ends), `GET /session/:id/message` lists a session's messages, and
  * `DELETE /session/:id` deletes it, logging `deleteFinished` once it is done.
  *
+ * For a takeover after a CloudCLI restart, `GET /session/status` reports the
+ * busy sessions, and `GET /permission` and `GET /question` list the requests
+ * still waiting for a reply.
+ *
  * The turn is scripted through FAKE_OPENCODE_SCENARIO (JSON, see `Scenario`);
  * every request is appended to FAKE_OPENCODE_LOG as one JSON line, after the
  * `started` line that records the server's own start environment.
@@ -56,7 +60,9 @@ type Step =
   /** A failure inside the loop, after the steps before it: `session.error`, then idle. */
   | { type: 'model-error'; name: string; message: string }
   | { type: 'crash' }
-  | { type: 'hang' };
+  | { type: 'hang' }
+  /** Waits, then logs `{ slept: ms }`, so a turn is still running for a while. */
+  | { type: 'sleep'; ms: number };
 
 /** A message of a session's scripted history, which a fork copies. */
 type HistoryMessage = { role: 'user' | 'assistant'; text: string };
@@ -131,7 +137,23 @@ let eventCounter = 0;
 let partCounter = 0;
 let turnAborted: (() => void) | null = null;
 
+/** Busy sessions, and the requests still waiting, for the takeover routes. */
+const busySessions = new Set<string>();
+const askedRequests = new Map<string, { kind: 'permission' | 'question'; request: Record<string, unknown> }>();
+
 const emit = (type: string, properties: Record<string, unknown>) => {
+  if (type === 'session.status') {
+    const { sessionID, status } = properties as { sessionID: string; status: { type: string } };
+    if (status.type === 'idle') {
+      busySessions.delete(sessionID);
+    } else {
+      busySessions.add(sessionID);
+    }
+  } else if (type === 'permission.asked' || type === 'question.asked') {
+    askedRequests.set(String(properties.id), { kind: type === 'permission.asked' ? 'permission' : 'question', request: properties });
+  } else if (type === 'permission.replied' || type === 'question.replied' || type === 'question.rejected') {
+    askedRequests.delete(String(properties.requestID));
+  }
   const data = JSON.stringify({ id: `evt_${++eventCounter}`, type, properties });
   for (const stream of streams) {
     stream.write(`data: ${data}\n\n`);
@@ -220,7 +242,8 @@ async function playTurn(sessionID: string, shape: TurnShape, assistant: StoredMe
     assistant.parts.push(publishPart(sessionID, { messageID: shape.assistantMessageID, ...part }));
   };
   const now = Date.now();
-  const userInfo = { id: shape.userMessageID, sessionID, role: 'user' };
+  assistant.info.time = { created: now };
+  const userInfo = { id: shape.userMessageID, sessionID, role: 'user', time: { created: now } };
   emit('message.updated', { sessionID, info: userInfo });
   const userPart = publishPart(sessionID, { messageID: shape.userMessageID, type: 'text', text: shape.userText });
   storeMessage(sessionID, { info: userInfo, parts: [userPart] });
@@ -248,6 +271,12 @@ async function playTurn(sessionID: string, shape: TurnShape, assistant: StoredMe
       emit('session.error', { sessionID, error: assistant.info.error });
       emit('session.status', { sessionID, status: { type: 'idle' } });
       return;
+    }
+
+    if (step.type === 'sleep') {
+      await sleep(step.ms);
+      log({ slept: step.ms });
+      continue;
     }
 
     if (step.type === 'hang') {
@@ -394,6 +423,17 @@ const server = http.createServer(async (req, res) => {
     streams.add(res);
     res.write(`data: ${JSON.stringify({ id: 'evt_0', type: 'server.connected', properties: {} })}\n\n`);
     req.on('close', () => streams.delete(res));
+    return;
+  }
+
+  if (req.method === 'GET' && path === '/session/status') {
+    sendJson(res, 200, Object.fromEntries(Array.from(busySessions, (id) => [id, { type: 'busy' }])));
+    return;
+  }
+
+  if (req.method === 'GET' && (path === '/permission' || path === '/question')) {
+    const kind = path.slice(1);
+    sendJson(res, 200, Array.from(askedRequests.values()).filter((entry) => entry.kind === kind).map((entry) => entry.request));
     return;
   }
 

@@ -30,6 +30,11 @@
  * - opencodeRuntime.run(command, options, writer, context) - Run one turn
  * - opencodeRuntime.abort(sessionId) - Stop the turn running for a session
  * - opencodeRuntime.permissions - Answer or list the prompts a turn is waiting on
+ *
+ * With the process holder on (CLOUDCLI_HOLDER_SOCKET), a chat turn's server is
+ * started by the holder instead, so it outlives a CloudCLI restart; the next
+ * CloudCLI connects to it again and finishes the turn (`listHeldSessions`,
+ * `adopt`).
  */
 
 import crypto from 'node:crypto';
@@ -62,6 +67,14 @@ import {
   notifyUserIfEnabled,
 } from '@/modules/notifications/index.js';
 import {
+  createHeldProcess,
+  killHeldProcess,
+  listHeldProcesses,
+  listHeldProcessesForAdoption,
+  readHolderSocketPath,
+  type HeldProcess,
+} from '@/modules/providers/shared/process-holder/process-holder.client.js';
+import {
   createCompleteMessage,
   createNormalizedMessage,
   getOpenCodeDatabasePath,
@@ -73,6 +86,8 @@ import {
 } from '@/shared/utils.js';
 import type {
   AnyRecord,
+  HeldChatSession,
+  HeldProcessSummary,
   ProviderModelsDefinition,
   ProviderPermissionDecision,
   ProviderRuntimeContext,
@@ -81,6 +96,7 @@ import type {
   SideQuestionRequest,
   SideQuestionSink,
 } from '@/shared/types.js';
+
 
 import { opencodeSideQuestionForks } from './opencode-side-question-forks.js';
 
@@ -210,6 +226,16 @@ const pendingPrompts = new Map<string, PendingOpenCodePrompt>();
 // chat instead (in memory, never persisted), so a later turn in the same chat
 // is not asked again for what the user already allowed always.
 const rememberedApprovals = new Map<string, RememberedApproval[]>();
+
+// Held turn servers this CloudCLI talks to, by holder id, so startup adoption
+// and a new turn's cleanup never take one a turn here already has.
+const ownedHeldProcessIds = new Set<string>();
+
+/** What a held turn's server needs from the turn to be taken over later. */
+const HELD_RUN_OPTION_KEYS = ['cwd', 'projectPath', 'model', 'effort', 'sessionSummary', 'permissionMode'] as const;
+
+/** Where the holder should start a turn's server, and what it stores with it. */
+type HeldServerRequest = { socketPath: string; meta: AnyRecord };
 
 // ---------------------------------------------------------------------------
 // Permission modes and model options
@@ -669,8 +695,8 @@ function reserveFreePort(): Promise<number> {
  */
 async function startOpenCodeServer(
   signal: AbortSignal,
-  options: { config?: OpenCodeConfig; unsetPermissionEnv?: boolean } = {},
-): Promise<{ server: OpenCodeServer; password: string }> {
+  options: { config?: OpenCodeConfig; unsetPermissionEnv?: boolean; held?: HeldServerRequest } = {},
+): Promise<{ server: OpenCodeServer; password: string; held?: HeldProcess }> {
   const port = await reserveFreePort();
   const password = crypto.randomBytes(24).toString('base64url');
   const childEnv: Record<string, string | undefined> = {
@@ -686,6 +712,21 @@ async function startOpenCodeServer(
   // an env rule cannot shape a name it cannot predict either).
   if (options.unsetPermissionEnv) {
     childEnv.OPENCODE_PERMISSION = undefined;
+  }
+
+  if (options.held) {
+    // The holder owns this server, not this process: no owner pid, so the
+    // startup reaper of a later CloudCLI leaves it to be taken over.
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const [name, value] of Object.entries(childEnv)) {
+      if (value === undefined || name === OWNER_PID_ENV) {
+        delete env[name];
+      } else {
+        env[name] = value;
+      }
+    }
+    const held = { ...options.held, meta: { ...options.held.meta, password } };
+    return { ...await startHeldOpenCodeServer(port, env, signal, options.config ?? readInlineConfig(), held), password };
   }
 
   const previousEnv = new Map<string, string | undefined>();
@@ -718,6 +759,140 @@ async function startOpenCodeServer(
   }
 
   return { server: await starting, password };
+}
+
+/**
+ * Starts `opencode serve` in the process holder the way the SDK's
+ * `createOpencodeServer` starts it as a child, and waits for its address.
+ */
+function startHeldOpenCodeServer(
+  port: number,
+  env: Record<string, string | undefined>,
+  signal: AbortSignal,
+  config: OpenCodeConfig | undefined,
+  request: HeldServerRequest,
+): Promise<{ server: OpenCodeServer; held: HeldProcess }> {
+  const args = ['serve', '--hostname=127.0.0.1', `--port=${port}`];
+  if (config?.logLevel) {
+    args.push(`--log-level=${config.logLevel}`);
+  }
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config ?? {});
+  let output = '';
+  const held = createHeldProcess(request.socketPath, {
+    op: 'spawn',
+    id: crypto.randomUUID(),
+    spawn: { command: 'opencode', args, cwd: process.cwd(), env },
+    meta: request.meta,
+  }, {
+    onStderr: (data) => {
+      output = (output + data).slice(-4000);
+    },
+  });
+  return new Promise((resolve, reject) => {
+    let pending = '';
+    let settled = false;
+    const finish = (error: Error | null, url?: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (error) {
+        held.kill('SIGTERM');
+        reject(error);
+        return;
+      }
+      held.updateMeta({ url });
+      resolve({ server: { url: url!, close: () => held.kill('SIGTERM') }, held });
+    };
+    const onAbort = () => finish(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+    const timer = setTimeout(
+      () => finish(new Error(`Timeout waiting for server to start after ${SERVER_START_TIMEOUT_MS}ms`)),
+      SERVER_START_TIMEOUT_MS,
+    );
+    signal.addEventListener('abort', onAbort, { once: true });
+    held.stdout.setEncoding('utf8');
+    held.stdout.on('data', (chunk: string) => {
+      if (settled) {
+        return;
+      }
+      pending += chunk;
+      output = (output + chunk).slice(-4000);
+      for (const line of pending.split('\n')) {
+        if (line.startsWith('opencode server listening')) {
+          const match = line.match(/on\s+(https?:\/\/[^\s]+)/);
+          finish(match ? null : new Error(`Failed to parse server url from output: ${line}`), match?.[1]);
+          return;
+        }
+      }
+    });
+    held.on('exit', (code: number | null) => {
+      finish(new Error(`Server exited with code ${code}${output.trim() ? `\nServer output: ${output}` : ''}`));
+    });
+    held.on('error', (error: Error) => finish(error));
+    if (signal.aborted) {
+      onAbort();
+    }
+  });
+}
+
+function pickHeldRunOptions(options: AnyRecord): AnyRecord {
+  const picked: AnyRecord = {};
+  for (const key of HELD_RUN_OPTION_KEYS) {
+    if (options[key] !== undefined) {
+      picked[key] = options[key];
+    }
+  }
+  return picked;
+}
+
+/**
+ * Whether a chat turn's server starts in the holder: only with the holder on,
+ * answering, and for a chat (an app session). Ends a server an earlier
+ * CloudCLI left for this chat that no CloudCLI took over, so the chat never
+ * has two turns writing its session.
+ */
+async function prepareHeldServer(
+  socketPath: string | null,
+  appSessionId: string | null,
+  meta: AnyRecord,
+): Promise<HeldServerRequest | null> {
+  if (!socketPath || !appSessionId) {
+    return null;
+  }
+  try {
+    const { processes } = await listHeldProcesses(socketPath);
+    for (const stale of processes) {
+      if (stale.meta?.appSessionId === appSessionId && !stale.exited && !stale.attached
+        && !ownedHeldProcessIds.has(stale.id)) {
+        console.warn(`[OpenCode] Ending held server ${stale.id} that no CloudCLI took over for session ${appSessionId}`);
+        await killHeldProcess(socketPath, stale.id).catch((error) => {
+          console.warn('[OpenCode] Could not end the held server:', readErrorMessage(error));
+        });
+      }
+    }
+    return { socketPath, meta };
+  } catch (error) {
+    console.warn('[OpenCode] Process holder unavailable; starting the server as a child of this CloudCLI:', readErrorMessage(error));
+    return null;
+  }
+}
+
+/** The held process a turn takes over (`options.adoptHeldProcess`), or null. */
+function readAdoptedProcess(value: unknown): HeldProcessSummary | null {
+  const candidate = readObjectRecord(value) as HeldProcessSummary | null;
+  if (!candidate || typeof candidate.id !== 'string' || !candidate.id) {
+    return null;
+  }
+  return { ...candidate, meta: readObjectRecord(candidate.meta) ?? {} };
+}
+
+function readApprovals(value: unknown): RememberedApproval[] {
+  return Array.isArray(value)
+    ? value.filter((rule): rule is RememberedApproval =>
+      typeof rule?.permission === 'string' && typeof rule?.pattern === 'string')
+    : [];
 }
 
 /**
@@ -832,9 +1007,21 @@ async function runOpenCodeTurn(
     permissionMode,
   } = options;
   const appSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null;
+  // A turn server an earlier CloudCLI started in the process holder. This run
+  // takes it over instead of starting a turn: no prompt is sent.
+  const adopting = readAdoptedProcess(options.adoptHeldProcess);
+  if (adopting) {
+    // Owned from here, before any await: a turn sent meanwhile must not end it.
+    ownedHeldProcessIds.add(adopting.id);
+  }
   // Callers pass the stable app session id; OpenCode resumes with the
   // provider-native id recorded on the session row.
-  const resumeSessionId = context.resolveProviderSessionId(appSessionId);
+  const resumeSessionId = adopting && typeof adopting.meta.providerSessionId === 'string'
+    ? adopting.meta.providerSessionId
+    : context.resolveProviderSessionId(appSessionId);
+  const turnStartedAt = adopting && typeof adopting.meta.turnStartedAt === 'number'
+    ? adopting.meta.turnStartedAt
+    : Date.now();
   const workingDir: string = cwd || projectPath || process.cwd();
   const userId = writer?.userId ?? null;
 
@@ -879,7 +1066,11 @@ async function runOpenCodeTurn(
 
   const turnPromptIds = new Set<string>();
   const userMessageIds = new Set<string>();
-  const emittedParts = new Set<string>();
+  const emittedParts = new Set<string>(
+    adopting && Array.isArray(adopting.meta.emittedParts)
+      ? adopting.meta.emittedParts.filter((id: unknown): id is string => typeof id === 'string')
+      : [],
+  );
   let sawBusy = false;
   let turnEnded = false;
   let turnError: string | null = null;
@@ -888,6 +1079,31 @@ async function runOpenCodeTurn(
     sendError(message);
     turnError ??= message;
     turnDone();
+  };
+
+  // The turn's server when the holder runs it, and what was last stored there.
+  const held: { process: HeldProcess | null; lastState: string } = { process: null, lastState: '' };
+  if (adopting) {
+    const approvals = readApprovals(adopting.meta.approvals);
+    if (approvals.length > 0) {
+      rememberedApprovals.set(approvalsKey(), approvals);
+    }
+  }
+  // Stores what the next CloudCLI needs to take this turn over. Sent only when it changed.
+  const publishHeldState = () => {
+    if (!held.process) {
+      return;
+    }
+    const state = {
+      providerSessionId: turn.providerSessionId,
+      emittedParts: Array.from(emittedParts),
+      approvals: rememberedApprovals.get(approvalsKey()) ?? [],
+    };
+    const serialized = JSON.stringify(state);
+    if (serialized !== held.lastState) {
+      held.lastState = serialized;
+      held.process.updateMeta(state);
+    }
   };
 
   const registerProviderSession = (providerSessionId: string) => {
@@ -909,6 +1125,7 @@ async function runOpenCodeTurn(
       sessionId: providerSessionId,
       provider: PROVIDER,
     }));
+    publishHeldState();
   };
 
   const replyToPermission = async (requestId: string, reply: OpenCodePermissionReply) => {
@@ -948,6 +1165,10 @@ async function runOpenCodeTurn(
     onAnswer(decision: ProviderPermissionDecision): void;
     onTimeout(): void;
   }) => {
+    // Asked again after a takeover, while its own event may also arrive.
+    if (pendingPrompts.has(prompt.requestId)) {
+      return;
+    }
     const pending: PendingOpenCodePrompt = {
       requestId: prompt.requestId,
       // Keyed by the app session id so `chat.subscribe` can find it after a refresh.
@@ -1026,6 +1247,7 @@ async function runOpenCodeTurn(
         const reply = toOpenCodePermissionReply(decision);
         if (reply === 'always') {
           rememberApprovals(approvalsKey(), request.permission, request.always);
+          publishHeldState();
         }
         void replyToPermission(request.id, reply);
       },
@@ -1108,6 +1330,7 @@ async function runOpenCodeTurn(
       return;
     }
     emittedParts.add(part.id);
+    publishHeldState();
 
     for (const message of context.normalizeMessage(
       { type: lineType, timestamp: Date.now(), sessionID: part.sessionID, part },
@@ -1180,6 +1403,41 @@ async function runOpenCodeTurn(
     }
   };
 
+  /**
+   * Picks a taken-over turn up where the previous CloudCLI left it: the parts
+   * it never forwarded, and the prompts still waiting, asked again. A turn
+   * that ended while no CloudCLI was connected ends here too.
+   */
+  const catchUpAdoptedTurn = async (client: OpencodeClient) => {
+    const sessionID = turn.providerSessionId!;
+    const status = readObjectRecord((await client.session.status({})).data)?.[sessionID] as { type?: string } | undefined;
+    const busy = Boolean(status?.type && status.type !== 'idle');
+    if (busy) {
+      sawBusy = true;
+    }
+    for (const message of (await client.session.messages({ sessionID })).data ?? []) {
+      if ((message.info.time?.created ?? 0) < turnStartedAt) {
+        continue;
+      }
+      if (message.info.role === 'user') {
+        userMessageIds.add(message.info.id);
+        continue;
+      }
+      for (const part of message.parts ?? []) {
+        forwardPart(part);
+      }
+    }
+    for (const request of (await client.permission.list({})).data ?? []) {
+      handlePermissionAsked(request);
+    }
+    for (const request of (await client.question.list({})).data ?? []) {
+      handleQuestionAsked(request);
+    }
+    if (!busy) {
+      turnDone();
+    }
+  };
+
   let connected!: () => void;
   const eventStreamConnected = new Promise<void>((resolve) => {
     connected = resolve;
@@ -1192,7 +1450,7 @@ async function runOpenCodeTurn(
       normalizeAttachmentDescriptors(images).length > 0
       || normalizeAttachmentDescriptors(files).length > 0;
     const promptText = typeof command === 'string' ? command.trim() : '';
-    if (!promptText && !hasAttachments) {
+    if (!promptText && !hasAttachments && !adopting) {
       throw new Error('OpenCode needs a message to run.');
     }
     // Attachments ride along as path lists appended to the prompt; the agent
@@ -1211,16 +1469,47 @@ async function runOpenCodeTurn(
     if (turn.aborted) {
       throw new Error('aborted');
     }
+    const holderSocket = readHolderSocketPath();
     let started: Awaited<ReturnType<typeof startOpenCodeServer>>;
-    try {
-      started = await startOpenCodeServer(turn.abortController.signal);
-    } catch (error) {
-      if (turn.aborted || !isRetryableStartFailure(error)) {
-        throw error;
+    if (adopting) {
+      if (!holderSocket) {
+        throw new Error('CLOUDCLI_HOLDER_SOCKET is not set; cannot take over a held OpenCode server.');
       }
-      started = await startOpenCodeServer(turn.abortController.signal);
+      const url = typeof adopting.meta.url === 'string' ? adopting.meta.url : '';
+      const password = typeof adopting.meta.password === 'string' ? adopting.meta.password : '';
+      if (!url || !password || !turn.providerSessionId) {
+        throw new Error('The held OpenCode server has no address, password or session.');
+      }
+      // Attached for the whole turn, so the holder does not count it as
+      // orphaned, and so the turn's end can stop it.
+      const attached = createHeldProcess(holderSocket, { op: 'attach', id: adopting.id });
+      attached.stdout.resume();
+      attached.on('error', (error: Error) => console.warn('[OpenCode] Held server:', error.message));
+      started = { server: { url, close: () => attached.kill('SIGTERM') }, password, held: attached };
+    } else {
+      const heldRequest = await prepareHeldServer(holderSocket, appSessionId, {
+        provider: PROVIDER,
+        appSessionId,
+        userId,
+        providerSessionId: resumeSessionId,
+        turnStartedAt,
+        options: pickHeldRunOptions(options),
+      });
+      try {
+        started = await startOpenCodeServer(turn.abortController.signal, { held: heldRequest ?? undefined });
+      } catch (error) {
+        if (turn.aborted || !isRetryableStartFailure(error)) {
+          throw error;
+        }
+        started = await startOpenCodeServer(turn.abortController.signal, { held: heldRequest ?? undefined });
+      }
     }
     turn.server = started.server;
+    if (started.held) {
+      held.process = started.held;
+      ownedHeldProcessIds.add(started.held.id);
+      publishHeldState();
+    }
     if (turn.aborted) {
       throw new Error('aborted');
     }
@@ -1276,7 +1565,9 @@ async function runOpenCodeTurn(
     ]);
 
     const agent = permissionMode === 'plan' ? 'plan' : undefined;
-    if (turn.providerSessionId) {
+    if (adopting) {
+      await catchUpAdoptedTurn(client);
+    } else if (turn.providerSessionId) {
       if (permissionMode !== 'bypassPermissions') {
         try {
           await allowQuestionsOnLegacySession(client, turn.providerSessionId, agent);
@@ -1296,13 +1587,15 @@ async function runOpenCodeTurn(
     if (turn.aborted) {
       throw new Error('aborted');
     }
-    await client.session.promptAsync({
-      sessionID: turn.providerSessionId!,
-      agent,
-      model: parseOpenCodeModel(resolvedModel),
-      variant,
-      parts: [{ type: 'text', text: promptWithAttachments }],
-    });
+    if (!adopting) {
+      await client.session.promptAsync({
+        sessionID: turn.providerSessionId!,
+        agent,
+        model: parseOpenCodeModel(resolvedModel),
+        variant,
+        parts: [{ type: 'text', text: promptWithAttachments }],
+      });
+    }
 
     await turnFinished;
     completedNormally = !turnError;
@@ -1334,6 +1627,12 @@ async function runOpenCodeTurn(
     }
     if (activeTurns.get(turn.key) === turn) {
       activeTurns.delete(turn.key);
+    }
+    if (held.process) {
+      ownedHeldProcessIds.delete(held.process.id);
+    }
+    if (adopting) {
+      ownedHeldProcessIds.delete(adopting.id);
     }
   }
 
@@ -1751,9 +2050,59 @@ async function askOpenCodeSideQuestion(
  * which providerRuntimeService runs chat turns, scheduled messages and
  * /api/agent runs, and routes the chat's permission answers.
  */
+/**
+ * Chats whose turn server an earlier CloudCLI left running in the holder,
+ * ready for `adoptHeldOpenCodeSession`. Empty when the holder is off. A server
+ * that has exited has no turn left to finish.
+ */
+async function listHeldOpenCodeSessions(): Promise<HeldChatSession[]> {
+  const socketPath = readHolderSocketPath();
+  if (!socketPath) {
+    return [];
+  }
+  const sessions: HeldChatSession[] = [];
+  for (const entry of await listHeldProcessesForAdoption(socketPath)) {
+    const meta = entry.meta ?? {};
+    if (meta.provider !== PROVIDER || typeof meta.appSessionId !== 'string' || !meta.appSessionId) {
+      continue;
+    }
+    if (ownedHeldProcessIds.has(entry.id) || entry.exited || typeof meta.url !== 'string') {
+      continue;
+    }
+    sessions.push({
+      provider: PROVIDER,
+      appSessionId: meta.appSessionId,
+      providerSessionId: typeof meta.providerSessionId === 'string' ? meta.providerSessionId : null,
+      userId: typeof meta.userId === 'string' || typeof meta.userId === 'number' ? meta.userId : null,
+      turnActive: true,
+      process: entry,
+    });
+  }
+  return sessions;
+}
+
+/**
+ * Takes over a held turn server: connects to it again and runs the rest of
+ * the turn like the run that started it, through `writer`.
+ */
+function adoptHeldOpenCodeSession(
+  session: HeldChatSession,
+  writer: ProviderRuntimeWriter,
+  context: ProviderRuntimeContext,
+): Promise<void> {
+  const runOptions = readObjectRecord(session.process.meta?.options) ?? {};
+  return runOpenCodeTurn('', {
+    ...runOptions,
+    sessionId: session.appSessionId,
+    adoptHeldProcess: session.process,
+  }, writer, context);
+}
+
 export const opencodeRuntime = {
   run: runOpenCodeTurn,
   abort: abortOpenCodeSession,
+  listHeldSessions: listHeldOpenCodeSessions,
+  adopt: adoptHeldOpenCodeSession,
   askSideQuestion: askOpenCodeSideQuestion,
   permissions: {
     resolve: resolveOpenCodePrompt,
