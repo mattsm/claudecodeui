@@ -104,6 +104,30 @@ type SessionDetails = {
 
 const MAX_CLOUDCLI_SESSION_NAME_WORDS = 4;
 
+/** One message the user sent, as the chat timeline lists it. */
+type SessionUserPrompt = {
+  /** Position in the whole transcript, the same count `total` and page offsets use. */
+  index: number;
+  timestamp: string;
+  /** The provider's row id, when it has one; the client matches loaded rows by it. */
+  anchorId?: string;
+  text: string;
+  /** The text was cut at USER_PROMPT_TEXT_LIMIT. */
+  truncated: boolean;
+};
+
+type SessionUserPrompts = {
+  total: number;
+  prompts: SessionUserPrompt[];
+};
+
+/**
+ * Enough of each message for a preview, and to tell a typed message from a
+ * note another chat sent. Chats with thousands of turns must stay a small
+ * response.
+ */
+const USER_PROMPT_TEXT_LIMIT = 600;
+
 function buildCloudCliSessionName(initialMessage: string): string {
   const words = initialMessage.trim().split(/\s+/).filter(Boolean);
   return words.slice(0, MAX_CLOUDCLI_SESSION_NAME_WORDS).join(' ') || 'Untitled Session';
@@ -733,6 +757,32 @@ export const sessionsService = {
     }
 
     return { sessionId, cleared };
+  },
+
+  /**
+   * Every user-role text turn of a session, with its position in the whole
+   * transcript, so the chat timeline can place and reach messages whose page
+   * is not loaded. Task reports the harness delivers as user turns are left
+   * out; telling a typed message from another chat's note is the client's job.
+   */
+  async listUserPrompts(sessionId: string): Promise<SessionUserPrompts> {
+    const history = await this.fetchHistory(sessionId, { limit: null, offset: 0 });
+    const prompts: SessionUserPrompt[] = [];
+    history.messages.forEach((message, index) => {
+      if (message.role !== 'user' || message.kind !== 'text') return;
+      if (message.isCompactSummary || message.compact || message.isLocalCommandStdout) return;
+      const content = (message.content ?? '').trim();
+      if (!content || content.startsWith('<task-notification>')) return;
+      const truncated = content.length > USER_PROMPT_TEXT_LIMIT;
+      prompts.push({
+        index,
+        timestamp: message.timestamp,
+        ...(message.transcriptAnchorId ? { anchorId: message.transcriptAnchorId } : {}),
+        text: truncated ? content.slice(0, USER_PROMPT_TEXT_LIMIT) : content,
+        truncated,
+      });
+    });
+    return { total: history.messages.length, prompts };
   },
 
   async fetchHistory(

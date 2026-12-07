@@ -523,5 +523,11 @@
     "customModelsOnlyHint": "Hide the built-in {{provider}} models from every model picker and make your first model the default. Built-in models stay listed until you add a model.",
     "builtInModelsHidden": "Hidden from model pickers while “Use only my models” is on.",
     "customModelsOnlyFailed": "Unable to change this setting."
+  },
+  "timeline": {
+    "heading": "Your messages",
+    "open": "Show your messages",
+    "close": "Close",
+    "empty": "You have not sent a message yet."
   }
 }

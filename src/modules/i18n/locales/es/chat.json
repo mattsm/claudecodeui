@@ -432,5 +432,11 @@
     "customModelsOnlyHint": "Oculta los modelos integrados de {{provider}} en todos los selectores de modelos y convierte tu primer modelo en el predeterminado. Los integrados siguen visibles hasta que añadas un modelo.",
     "builtInModelsHidden": "Ocultos en los selectores de modelos mientras «Usar solo mis modelos» esté activado.",
     "customModelsOnlyFailed": "No se pudo cambiar este ajuste."
+  },
+  "timeline": {
+    "heading": "Tus mensajes",
+    "open": "Mostrar tus mensajes",
+    "close": "Cerrar",
+    "empty": "Aún no has enviado ningún mensaje."
   }
 }

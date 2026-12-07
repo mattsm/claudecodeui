@@ -273,6 +273,11 @@
       "section": "Sidebar",
       "label": "Keep projects expanded",
       "description": "Open several projects together and remember them after reloading."
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Message timeline",
+      "description": "Show your messages on a timeline at the right edge of the chat. Click one to scroll back to it."
     }
   },
   "mcpForm": {

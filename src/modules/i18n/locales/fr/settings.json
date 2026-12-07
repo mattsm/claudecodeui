@@ -241,6 +241,11 @@
       "section": "Barre latérale",
       "label": "Garder les projets dépliés",
       "description": "Ouvrir plusieurs projets ensemble et les retrouver dépliés après rechargement."
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Chronologie des messages",
+      "description": "Affiche vos messages sur une chronologie au bord droit du chat. Cliquez sur un message pour y revenir."
     }
   },
   "mcpForm": {

@@ -493,5 +493,11 @@
     "tokensLabel_other": "토큰",
     "escClosesModal": "Esc 키를 누르면 창이 닫힙니다.",
     "close": "닫기"
+  },
+  "timeline": {
+    "heading": "내 메시지",
+    "open": "내 메시지 보기",
+    "close": "닫기",
+    "empty": "아직 보낸 메시지가 없습니다."
   }
 }

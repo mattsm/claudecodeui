@@ -262,6 +262,11 @@
         "label": "Ukuran Font",
         "description": "Ukuran font editor dalam piksel"
       }
+    },
+    "chatTimeline": {
+      "section": "Obrolan",
+      "label": "Linimasa pesan",
+      "description": "Menampilkan pesan Anda pada linimasa di tepi kanan obrolan. Klik salah satunya untuk menggulir kembali ke sana."
     }
   },
   "mcpForm": {

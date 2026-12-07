@@ -306,5 +306,11 @@
     "customModelsOnlyHint": "Masque les modèles intégrés de {{provider}} dans tous les sélecteurs de modèle et fait de votre premier modèle le modèle par défaut. Les modèles intégrés restent affichés tant que vous n'avez ajouté aucun modèle.",
     "builtInModelsHidden": "Masqués dans les sélecteurs de modèle tant que « Utiliser uniquement mes modèles » est activé.",
     "customModelsOnlyFailed": "Impossible de modifier ce paramètre."
+  },
+  "timeline": {
+    "heading": "Vos messages",
+    "open": "Afficher vos messages",
+    "close": "Fermer",
+    "empty": "Vous n'avez encore envoyé aucun message."
   }
 }

@@ -1,0 +1,161 @@
+import type { ChatMessage, ChatTimelineEntry, TranscriptMessageTarget } from '@/shared/types';
+import { isOwnPromptMessage } from '@/modules/chat/hooks/useOwnMessageJump';
+import { splitUserTurn } from '@/modules/chat/utils/peerMessages';
+
+/** A user turn as `GET /api/providers/sessions/:id/prompts` lists it. */
+export type SessionUserPrompt = {
+  index: number;
+  timestamp: string;
+  anchorId?: string;
+  text: string;
+  truncated: boolean;
+};
+
+/** The whole response: every user turn, and the transcript length their indexes count against. */
+export type SessionUserPrompts = {
+  total: number;
+  prompts: SessionUserPrompt[];
+};
+
+const PREVIEW_LENGTH = 280;
+
+/** The user's own words in a turn, without the notes other chats queued onto it. */
+function ownPreview(content: string): string {
+  const { peerParts, ownText } = splitUserTurn(content);
+  const text = (peerParts.length > 0 ? ownText : content).trim().replace(/\s+/g, ' ');
+  return text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH)}…` : text;
+}
+
+const sameMessage = (message: ChatMessage, target: Pick<TranscriptMessageTarget, 'timestamp' | 'anchorId'>) => (
+  target.anchorId && message.transcriptAnchorId
+    ? message.transcriptAnchorId === target.anchorId
+    : String(message.timestamp) === target.timestamp
+);
+
+/** Index of the user message `target` names among loaded messages, or -1. */
+export function findTranscriptMessageIndex(
+  messages: ChatMessage[],
+  target: Pick<TranscriptMessageTarget, 'timestamp' | 'anchorId'>,
+): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.type === 'user' && sameMessage(message, target)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/** The timeline's entries for the server's list of user turns, oldest first, leaving out notes other chats sent. */
+export function entriesFromPrompts(listed: SessionUserPrompts | null): ChatTimelineEntry[] {
+  if (!listed) return [];
+  const total = Math.max(listed.total, 1);
+  const entries: ChatTimelineEntry[] = [];
+  for (const prompt of listed.prompts) {
+    if (!isOwnPromptMessage({ type: 'user', content: prompt.text, timestamp: prompt.timestamp })) continue;
+    entries.push({
+      key: prompt.anchorId ?? `${prompt.timestamp}#${prompt.index}`,
+      index: prompt.index,
+      total,
+      timestamp: prompt.timestamp,
+      anchorId: prompt.anchorId,
+      text: ownPreview(prompt.text),
+      position: Math.min(prompt.index / total, 1),
+    });
+  }
+  return entries;
+}
+
+/**
+ * Adds the user's loaded messages the server's list does not have yet (sent
+ * since it was fetched) at the end. `ownMessages` holds only messages that
+ * pass `isOwnPromptMessage`. Returns `entries` itself when nothing is added.
+ */
+export function withUnlistedMessages(
+  entries: ChatTimelineEntry[],
+  listed: SessionUserPrompts | null,
+  ownMessages: ChatMessage[],
+): ChatTimelineEntry[] {
+  const total = Math.max(listed?.total ?? 0, 1);
+  const listedAnchors = new Set<string>();
+  const listedTimestamps = new Set<string>();
+  let newestListed = -Infinity;
+  for (const prompt of listed?.prompts ?? []) {
+    if (prompt.anchorId) listedAnchors.add(prompt.anchorId);
+    listedTimestamps.add(prompt.timestamp);
+    newestListed = Math.max(newestListed, Date.parse(prompt.timestamp) || -Infinity);
+  }
+
+  const added: ChatTimelineEntry[] = [];
+  for (const message of ownMessages) {
+    const timestamp = String(message.timestamp);
+    if (message.transcriptAnchorId ? listedAnchors.has(message.transcriptAnchorId) : listedTimestamps.has(timestamp)) continue;
+    // Older ones are on the list, or were left out of it on purpose.
+    if (new Date(message.timestamp).getTime() <= newestListed) continue;
+    added.push({
+      key: message.transcriptAnchorId ?? `live#${timestamp}`,
+      index: total,
+      total,
+      timestamp,
+      anchorId: message.transcriptAnchorId,
+      text: ownPreview(String(message.content)),
+      position: 1,
+    });
+  }
+  return added.length > 0 ? [...entries, ...added] : entries;
+}
+
+/** A point where a pixel offset in the scrolled transcript is known to sit at a timeline position. */
+export type TimelineAnchor = { offset: number; position: number };
+
+/**
+ * The timeline position of a pixel offset in the transcript, interpolated
+ * between the anchors around it. Anchors must be sorted by offset; one whose
+ * position runs backwards is skipped so the result never decreases.
+ */
+export function positionAtOffset(anchors: TimelineAnchor[], offset: number): number {
+  if (anchors.length === 0) return 0;
+  let previous = anchors[0];
+  if (offset <= previous.offset) return previous.position;
+  for (let i = 1; i < anchors.length; i += 1) {
+    const next = anchors[i];
+    if (next.position < previous.position) continue;
+    if (offset <= next.offset) {
+      const span = next.offset - previous.offset;
+      const ratio = span > 0 ? (offset - previous.offset) / span : 1;
+      return previous.position + ratio * (next.position - previous.position);
+    }
+    previous = next;
+  }
+  return previous.position;
+}
+
+/** The entry nearest to a timeline position; entries are sorted by position. */
+export function nearestEntryIndex(entries: Pick<ChatTimelineEntry, 'position'>[], position: number): number {
+  if (entries.length === 0) return -1;
+  let low = 0;
+  let high = entries.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (entries[middle].position < position) low = middle + 1;
+    else high = middle;
+  }
+  if (low > 0 && position - entries[low - 1].position <= entries[low].position - position) {
+    return low - 1;
+  }
+  return low;
+}
+
+/**
+ * One mark per pixel bucket, so a chat with thousands of messages draws a few
+ * hundred elements. Each mark keeps the newest entry of its bucket.
+ */
+export function bucketMarks(entries: ChatTimelineEntry[], trackHeight: number, bucketPx = 3): { top: number; entry: ChatTimelineEntry }[] {
+  const marks = new Map<number, { top: number; entry: ChatTimelineEntry }>();
+  if (trackHeight <= 0) return [];
+  for (const entry of entries) {
+    const top = entry.position * trackHeight;
+    marks.set(Math.round(top / bucketPx), { top, entry });
+  }
+  return [...marks.values()];
+}

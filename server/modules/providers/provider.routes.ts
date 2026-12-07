@@ -1156,6 +1156,15 @@ router.get(
   }),
 );
 
+router.get(
+  '/sessions/:sessionId/prompts',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const result = await sessionsService.listUserPrompts(sessionId);
+    res.json(createApiSuccessResponse(result));
+  }),
+);
+
 /**
  * One workflow agent's timeline, read on demand when its row in the workflow
  * card is opened. History does not carry it: a run can spawn a dozen agents

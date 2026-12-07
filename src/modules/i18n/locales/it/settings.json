@@ -236,6 +236,11 @@
         "label": "Dimensione carattere",
         "description": "Dimensione del carattere dell'editor in pixel"
       }
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Cronologia dei messaggi",
+      "description": "Mostra i tuoi messaggi su una cronologia al bordo destro della chat. Fai clic su uno per tornarci."
     }
   },
   "mcpForm": {

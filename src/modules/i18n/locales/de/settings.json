@@ -236,6 +236,11 @@
         "label": "Schriftgröße",
         "description": "Editor-Schriftgröße in Pixeln"
       }
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Nachrichten-Zeitleiste",
+      "description": "Zeigt Ihre Nachrichten auf einer Zeitleiste am rechten Rand des Chats. Klicken Sie auf eine, um dorthin zu scrollen."
     }
   },
   "mcpForm": {

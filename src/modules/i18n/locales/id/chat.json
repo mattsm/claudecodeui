@@ -391,5 +391,11 @@
     "customModelsOnlyHint": "Sembunyikan model bawaan {{provider}} dari semua pemilih model dan jadikan model pertama Anda sebagai default. Model bawaan tetap ditampilkan sampai Anda menambahkan model.",
     "builtInModelsHidden": "Disembunyikan dari pemilih model selama “Gunakan hanya model saya” aktif.",
     "customModelsOnlyFailed": "Pengaturan ini tidak dapat diubah."
+  },
+  "timeline": {
+    "heading": "Pesan Anda",
+    "open": "Tampilkan pesan Anda",
+    "close": "Tutup",
+    "empty": "Anda belum mengirim pesan."
   }
 }

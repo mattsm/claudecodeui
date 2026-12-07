@@ -95,6 +95,21 @@ export default function AppearanceSettingsTab({
         </SettingsCard>
       </SettingsSection>
 
+      <SettingsSection title={t('appearanceSettings.chatTimeline.section')}>
+        <SettingsCard>
+          <SettingsRow
+            label={t('appearanceSettings.chatTimeline.label')}
+            description={t('appearanceSettings.chatTimeline.description')}
+          >
+            <SettingsToggle
+              checked={preferences.chatTimeline}
+              onChange={(value) => setPreference('chatTimeline', value)}
+              ariaLabel={t('appearanceSettings.chatTimeline.label')}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title={t('appearanceSettings.codeEditor.title')}>
         <SettingsCard divided>
           <SettingsRow

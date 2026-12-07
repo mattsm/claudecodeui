@@ -263,6 +263,11 @@
         "label": "Tamaño de fuente",
         "description": "Tamaño de fuente del editor en píxeles"
       }
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Línea de tiempo de mensajes",
+      "description": "Muestra tus mensajes en una línea de tiempo en el borde derecho del chat. Haz clic en uno para volver a él."
     }
   },
   "mcpForm": {

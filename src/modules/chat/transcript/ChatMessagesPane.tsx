@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
   ChatMessage,
+  ChatTimelineEntry,
   Project,
   ProjectSession,
   LLMProvider,
@@ -20,6 +21,9 @@ import LoadAllMessagesOverlay from '@/modules/chat/transcript/LoadAllMessagesOve
 import ChatExportMenu from '@/modules/chat/transcript/ChatExportMenu';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
 import { useOwnMessageJump } from '@/modules/chat/hooks/useOwnMessageJump';
+import { useChatTimeline } from '@/modules/chat/hooks/useChatTimeline';
+import ChatTimeline, { ChatTimelinePhoneToggle } from '@/modules/chat/transcript/ChatTimeline';
+import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 
 /**
  * How many of the newest rows mount with real content on the first commit,
@@ -62,6 +66,10 @@ type ChatMessagesPaneProps = {
   /** Fetches one more page of older history; the only route to it when the loaded page is too short to scroll. */
   loadOlderMessagesPage: () => void;
   revealMessage: (message: ChatMessage) => void;
+  /** Scrolls to a message by its place in the whole transcript, loading older pages up to it first. */
+  revealTranscriptMessage: (target: ChatTimelineEntry) => Promise<boolean>;
+  /** How many of the newest transcript messages are loaded, counted like `totalMessages`. */
+  loadedHistoryCount: number;
   /** The session's running background tasks from the activity map, for the strip to list ones whose rows are not loaded. */
   backgroundTasks?: BackgroundTaskSummary[];
   /** The chat websocket's send, which the background-tasks strip stops a task over. */
@@ -132,6 +140,8 @@ function ChatMessagesPane({
   loadEarlierMessages,
   loadOlderMessagesPage,
   revealMessage,
+  revealTranscriptMessage,
+  loadedHistoryCount,
   backgroundTasks,
   sendMessage,
   loadAllMessages,
@@ -158,6 +168,18 @@ function ChatMessagesPane({
     scrollContainerRef,
     sessionKey: selectedSession?.id || currentSessionId,
   });
+  const { chatTimeline: showTimeline } = useUiPreferences();
+  const timelineEntries = useChatTimeline({
+    sessionId: selectedSession?.id || currentSessionId,
+    chatMessages,
+    isProcessing,
+    enabled: showTimeline,
+  });
+  // Whether the list of the user's messages is open; the phone button and the rail's button share it.
+  const [timelineListOpen, setTimelineListOpen] = useState(false);
+  const loadedStartPosition = hasMoreMessages && totalMessages > 0
+    ? Math.max(0, 1 - loadedHistoryCount / totalMessages)
+    : 0;
   const groupedVisibleMessages = useMemo(
     () => groupConsecutiveTools(visibleMessages, Boolean(showThinking)),
     [visibleMessages, showThinking],
@@ -196,7 +218,7 @@ function ChatMessagesPane({
   );
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1">
       <div
         ref={scrollContainerRef}
         onWheel={onWheel}
@@ -211,7 +233,10 @@ function ChatMessagesPane({
           // while it scrolls under them.
           <div className="pointer-events-none sticky top-3 z-10 h-0 px-4">
             <div className="flex flex-col items-end gap-2">
-              <div className="pointer-events-auto">
+              <div className="pointer-events-auto flex items-center gap-2">
+                {showTimeline && (
+                  <ChatTimelinePhoneToggle listOpen={timelineListOpen} onListOpenChange={setTimelineListOpen} />
+                )}
                 <ChatExportMenu
                   messages={chatMessages}
                   sessionTitle={selectedSession?.summary || selectedSession?.title}
@@ -399,6 +424,16 @@ function ChatMessagesPane({
         )}
         </div>
       </div>
+      {showTimeline && chatMessages.length > 0 && (
+        <ChatTimeline
+          entries={timelineEntries}
+          scrollContainerRef={scrollContainerRef}
+          loadedStartPosition={loadedStartPosition}
+          listOpen={timelineListOpen}
+          onListOpenChange={setTimelineListOpen}
+          onSelect={revealTranscriptMessage}
+        />
+      )}
       {chatMessages.length > 0 && (
         <BackgroundTasksStrip
           variant="sidebar"

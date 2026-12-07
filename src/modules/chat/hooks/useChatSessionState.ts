@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
+import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator,TranscriptMessageTarget } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { OLDER_MESSAGES_PAGE_SIZE, SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
@@ -14,6 +14,8 @@ import { readSelectedProvider } from '@/shared/selectedProvider';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 import { sideQuestionStore, useSideQuestions } from '@/modules/chat/hooks/useSideQuestions';
 import { mergeSideQuestions } from '@/modules/chat/utils/sideQuestions';
+import { findTranscriptMessageIndex } from '@/modules/chat/utils/chatTimeline';
+import { flashJumpTarget } from '@/modules/chat/hooks/useOwnMessageJump';
 
 const INITIAL_VISIBLE_MESSAGES = 100;
 
@@ -27,6 +29,9 @@ const SEARCH_TARGET_CONTEXT_MESSAGES = 20;
  */
 const SEARCH_SCROLL_RETRIES = 20;
 const SEARCH_SCROLL_RETRY_DELAY_MS = 150;
+
+/** Older rows fetched above a timeline jump's target, so it does not land on the top edge. */
+const REVEAL_CONTEXT_ROWS = 20;
 
 /**
  * Finds the rendered row for a resolved search target.
@@ -482,7 +487,7 @@ export function useChatSessionState({
   }, []);
 
   const loadOlderMessages = useCallback(
-    async (container: HTMLDivElement) => {
+    async (container: HTMLDivElement, limit: number = OLDER_MESSAGES_PAGE_SIZE) => {
       if (!isActive) return false;
       if (!container || isLoadingMoreRef.current || isLoadingMoreMessages) return false;
       if (allMessagesLoadedRef.current) return false;
@@ -493,7 +498,7 @@ export function useChatSessionState({
 
       try {
         const result = await sessionStore.fetchMore(selectedSession.id, {
-          limit: OLDER_MESSAGES_PAGE_SIZE,
+          limit,
           canRequest: () => (
             isActiveRef.current
             && activeSessionIdRef.current === selectedSession.id
@@ -1202,6 +1207,84 @@ export function useChatSessionState({
     requestAnimationFrame(() => attempt(10));
   }, [chatMessages]);
 
+  /**
+   * Scrolls to one of the user's messages by its place in the whole
+   * transcript, fetching the older history up to it first when its page is not
+   * loaded. Resolves false when the message cannot be found.
+   */
+  const revealTranscriptMessage = useCallback(async (target: TranscriptMessageTarget): Promise<boolean> => {
+    const sessionId = activeSessionIdRef.current;
+    const container = scrollContainerRef.current;
+    if (!sessionId || !container) return false;
+
+    // The jump leaves the bottom on purpose; the follow-the-tail scroll must
+    // not pull the view back down when the older page lands.
+    isUserScrolledUpRef.current = true;
+    setIsUserScrolledUp(true);
+
+    const rowsNeeded = target.total - target.index + REVEAL_CONTEXT_ROWS;
+    const missing = rowsNeeded - messagesOffsetRef.current;
+    if (missing > 0 && hasMoreMessages && !allMessagesLoadedRef.current) {
+      await loadOlderMessages(container, Math.max(missing, OLDER_MESSAGES_PAGE_SIZE));
+    }
+    if (activeSessionIdRef.current !== sessionId) return false;
+
+    const loaded = normalizedToChatMessages(sessionStore.getMessages(sessionId));
+    const index = findTranscriptMessageIndex(loaded, target);
+    if (index < 0) return false;
+    setVisibleMessageCount((prev) => visibleCountToReveal(loaded.length, index, prev));
+
+    const timestamp = loaded[index].timestamp;
+    return new Promise<boolean>((resolve) => {
+      const attempt = (remaining: number) => {
+        const current = scrollContainerRef.current;
+        // A page that just loaded restores the old scroll position when it
+        // commits, which would cancel a scroll started before that.
+        const row = current && !pendingScrollRestoreRef.current
+          ? findRenderedMessageElement(current, timestamp, false)
+          : null;
+        if (row && current) {
+          const distance = Math.abs(row.getBoundingClientRect().top - current.getBoundingClientRect().top);
+          if (distance <= current.clientHeight * 2) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            flashJumpTarget(row);
+            resolve(true);
+            return;
+          }
+          // A far jump crosses placeholder rows that mount on arrival and grow,
+          // pushing the target away; it is re-centred until the layout settles.
+          let stableFrames = 0;
+          const settle = (framesLeft: number) => {
+            if (!row.isConnected) { resolve(false); return; }
+            const rowBox = row.getBoundingClientRect();
+            const paneBox = current.getBoundingClientRect();
+            const offCentre = (rowBox.top + rowBox.height / 2) - (paneBox.top + paneBox.height / 2);
+            if (Math.abs(offCentre) > 24 && rowBox.height < paneBox.height) {
+              row.scrollIntoView({ behavior: 'auto', block: 'center' });
+              stableFrames = 0;
+            } else {
+              stableFrames += 1;
+            }
+            if (stableFrames < 5 && framesLeft > 0) {
+              requestAnimationFrame(() => settle(framesLeft - 1));
+              return;
+            }
+            flashJumpTarget(row);
+            resolve(true);
+          };
+          settle(90);
+          return;
+        }
+        if (remaining > 0 && activeSessionIdRef.current === sessionId) {
+          requestAnimationFrame(() => attempt(remaining - 1));
+          return;
+        }
+        resolve(false);
+      };
+      requestAnimationFrame(() => attempt(120));
+    });
+  }, [hasMoreMessages, loadOlderMessages, sessionStore]);
+
   return {
     chatMessages,
     addMessage,
@@ -1223,6 +1306,10 @@ export function useChatSessionState({
     loadEarlierMessages,
     loadOlderMessagesPage,
     revealMessage,
+    revealTranscriptMessage,
+    // How many of the newest transcript messages are loaded; changes only
+    // together with the state above, so reading the ref here stays current.
+    loadedHistoryCount: messagesOffsetRef.current,
     loadAllMessages,
     loadFullTranscript,
     allMessagesLoaded,

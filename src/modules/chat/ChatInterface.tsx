@@ -128,6 +128,8 @@ function ChatInterface({
     loadEarlierMessages,
     loadOlderMessagesPage,
     revealMessage,
+    revealTranscriptMessage,
+    loadedHistoryCount,
     loadAllMessages,
     loadFullTranscript,
     allMessagesLoaded,
@@ -581,6 +583,8 @@ function ChatInterface({
               loadEarlierMessages={loadEarlierMessages}
               loadOlderMessagesPage={loadOlderMessagesPage}
               revealMessage={revealMessage}
+              revealTranscriptMessage={revealTranscriptMessage}
+              loadedHistoryCount={loadedHistoryCount}
               backgroundTasks={sessionActivity?.tasks}
               sendMessage={sendMessage}
               loadAllMessages={loadAllMessages}

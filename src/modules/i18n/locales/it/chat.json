@@ -304,5 +304,11 @@
     "customModelsOnlyHint": "Nasconde i modelli integrati di {{provider}} in tutti i selettori di modello e rende predefinito il tuo primo modello. I modelli integrati restano visibili finché non aggiungi un modello.",
     "builtInModelsHidden": "Nascosti nei selettori di modello finché «Usa solo i miei modelli» è attivo.",
     "customModelsOnlyFailed": "Impossibile modificare questa impostazione."
+  },
+  "timeline": {
+    "heading": "I tuoi messaggi",
+    "open": "Mostra i tuoi messaggi",
+    "close": "Chiudi",
+    "empty": "Non hai ancora inviato messaggi."
   }
 }

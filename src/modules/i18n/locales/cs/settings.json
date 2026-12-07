@@ -235,6 +235,11 @@
         "label": "Velikost písma",
         "description": "Velikost písma editoru v pixelech"
       }
+    },
+    "chatTimeline": {
+      "section": "Chat",
+      "label": "Časová osa zpráv",
+      "description": "Zobrazí vaše zprávy na časové ose u pravého okraje chatu. Kliknutím na zprávu se k ní posunete."
     }
   },
   "mcpForm": {

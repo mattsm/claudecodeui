@@ -501,5 +501,11 @@
     "tokensLabel_other": "个 Token",
     "escClosesModal": "按 Esc 关闭窗口。",
     "close": "关闭"
+  },
+  "timeline": {
+    "heading": "我的消息",
+    "open": "显示我的消息",
+    "close": "关闭",
+    "empty": "你还没有发送消息。"
   }
 }

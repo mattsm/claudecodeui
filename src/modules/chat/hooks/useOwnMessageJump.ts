@@ -37,6 +37,17 @@ export function nextOwnMessageIndex(count: number, cursor: number | null, direct
 
 const FLASH_CLASS = 'chat-jump-flash';
 
+/** Briefly rings the message bubble in a row the user just jumped to, so the eye finds it. */
+export function flashJumpTarget(row: HTMLElement): void {
+  // The bubble rather than the full-width row: it is what the eye looks for.
+  const bubble = row.querySelector<HTMLElement>('.rounded-2xl') ?? row;
+  bubble.classList.remove(FLASH_CLASS);
+  // Restart the animation when the same message is flashed twice in a row.
+  void bubble.offsetWidth;
+  bubble.classList.add(FLASH_CLASS);
+  window.setTimeout(() => bubble.classList.remove(FLASH_CLASS), 1600);
+}
+
 type UseOwnMessageJumpArgs = {
   messages: ChatMessage[];
   /** Brings a row into view even when it is outside the rendered window. */
@@ -73,16 +84,9 @@ export function useOwnMessageJump({ messages, revealMessage, scrollContainerRef,
     // The row is in the DOM once the reveal has widened the window.
     window.setTimeout(() => {
       const row = container?.querySelector<HTMLElement>(`[data-message-timestamp="${CSS.escape(String(message.timestamp))}"]`);
-      // The bubble rather than the full-width row: it is what the eye looks for.
-      const bubble = row?.querySelector<HTMLElement>('.rounded-2xl') ?? row;
-      if (!bubble) {
-        return;
+      if (row) {
+        flashJumpTarget(row);
       }
-      bubble.classList.remove(FLASH_CLASS);
-      // Restart the animation when the same message is flashed twice in a row.
-      void bubble.offsetWidth;
-      bubble.classList.add(FLASH_CLASS);
-      window.setTimeout(() => bubble.classList.remove(FLASH_CLASS), 1600);
     }, 350);
   }, [ownMessages, revealMessage, scrollContainerRef]);
 

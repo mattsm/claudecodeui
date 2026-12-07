@@ -1003,6 +1003,30 @@ export type DiffStats = {
 
 // ---------------------------
 
+//----------------- CHAT TIMELINE ------------
+
+/** Where one of the user's messages sits in a session's whole transcript, loaded or not; enough to fetch the history up to it and find its row. */
+export type TranscriptMessageTarget = {
+  /** Position among the transcript's messages, the same count page offsets use. */
+  index: number;
+  /** Transcript length `index` was counted against. */
+  total: number;
+  timestamp: string;
+  /** The provider's row id, preferred over the timestamp to find the loaded row. */
+  anchorId?: string;
+};
+
+/** One of the user's own messages as the chat timeline draws and lists it. */
+export type ChatTimelineEntry = TranscriptMessageTarget & {
+  key: string;
+  /** The start of the user's own words, one line. */
+  text: string;
+  /** 0 at the start of the conversation, 1 at its end. */
+  position: number;
+};
+
+// ---------------------------
+
 //----------------- CHAT TOOL RENDERING ------------
 
 /** One entry of an agent todo list as produced by the TodoWrite/TodoRead tools, rendered as a single status row in the tool todo-list view. */

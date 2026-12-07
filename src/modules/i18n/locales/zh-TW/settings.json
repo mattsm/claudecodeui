@@ -237,6 +237,11 @@
         "label": "字型大小",
         "description": "編輯器字型大小（px）"
       }
+    },
+    "chatTimeline": {
+      "section": "聊天",
+      "label": "訊息時間軸",
+      "description": "在聊天右側的時間軸上顯示你的訊息。點選一則訊息即可捲動到該處。"
     }
   },
   "mcpForm": {

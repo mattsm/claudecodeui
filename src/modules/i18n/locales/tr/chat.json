@@ -477,5 +477,11 @@
     "customModelsOnlyHint": "Yerleşik {{provider}} modellerini tüm model seçicilerde gizler ve ilk modelinizi varsayılan yapar. Bir model ekleyene kadar yerleşik modeller listede kalır.",
     "builtInModelsHidden": "“Yalnızca kendi modellerimi kullan” açıkken model seçicilerde gizlenir.",
     "customModelsOnlyFailed": "Bu ayar değiştirilemedi."
+  },
+  "timeline": {
+    "heading": "Mesajlarınız",
+    "open": "Mesajlarınızı göster",
+    "close": "Kapat",
+    "empty": "Henüz mesaj göndermediniz."
   }
 }

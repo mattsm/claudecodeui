@@ -21,6 +21,8 @@ export type UiPreferences = {
   backgroundTasksExpanded: boolean;
   /** Says the project and session name after the notification sound. */
   speakSessionNames: boolean;
+  /** Shows the timeline of the user's own messages at the right edge of the chat. */
+  chatTimeline: boolean;
 };
 
 export type UiPreferenceKey = keyof UiPreferences;
@@ -39,6 +41,7 @@ const DEFAULTS: UiPreferences = {
   voiceEnabled: false,
   backgroundTasksExpanded: false,
   speakSessionNames: false,
+  chatTimeline: true,
 };
 
 const PREFERENCE_KEYS = Object.keys(DEFAULTS) as UiPreferenceKey[];
