@@ -11,6 +11,11 @@ import { formatMessageTimestamp } from '@/modules/chat/utils/messageTimestamp';
 /** How close the pointer must be to a mark, in pixels, for its preview to show. */
 const HOVER_DISTANCE_PX = 10;
 const PREVIEW_HALF_HEIGHT_PX = 40;
+/**
+ * The quick-settings tab is fixed to the window's right edge, about 38px wide,
+ * and can be dragged to any height; the rail and the list keep out of that strip.
+ */
+const WINDOW_EDGE_TAB_CLEARANCE_PX = 40;
 
 type ChatTimelineProps = {
   entries: ChatTimelineEntry[];
@@ -42,6 +47,7 @@ function ChatTimeline({
   onSelect,
 }: ChatTimelineProps) {
   const { t } = useTranslation('chat');
+  const columnRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -54,6 +60,19 @@ function ChatTimeline({
   const [previewEntry, setPreviewEntry] = useState<ChatTimelineEntry | null>(null);
   // The entry whose jump is still loading older history, shown with a spinner.
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  // Room kept free for the quick-settings tab when the chat reaches the window's
+  // right edge: beside the rail on wider screens, beside the list on a phone.
+  const [edgeClearance, setEdgeClearance] = useState({ rail: 0, list: 0 });
+
+  const updateEdgeClearance = useCallback(() => {
+    const column = columnRef.current;
+    if (!column) return;
+    // Measured without the clearance already applied, so applying it does not undo it.
+    const freeEdge = column.getBoundingClientRect().right + (parseFloat(getComputedStyle(column).marginRight) || 0);
+    const clearance = window.innerWidth - freeEdge < WINDOW_EDGE_TAB_CLEARANCE_PX ? WINDOW_EDGE_TAB_CLEARANCE_PX : 0;
+    const next = isNarrowScreen() ? { rail: 0, list: clearance } : { rail: clearance, list: 0 };
+    setEdgeClearance((current) => (current.rail === next.rail && current.list === next.list ? current : next));
+  }, []);
 
   const updateBand = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -85,9 +104,10 @@ function ChatTimeline({
     anchors.push({ offset: container.scrollHeight, position: 1 });
     anchors.sort((a, b) => a.offset - b.offset);
     anchorsRef.current = anchors;
+    updateEdgeClearance();
     setTrackHeight(trackRef.current?.clientHeight ?? 0);
     updateBand();
-  }, [entries, loadedStartPosition, scrollContainerRef, updateBand]);
+  }, [entries, loadedStartPosition, scrollContainerRef, updateBand, updateEdgeClearance]);
 
   useLayoutEffect(() => {
     measure();
@@ -106,6 +126,8 @@ function ChatTimeline({
     };
     const onScroll = schedule(updateBand);
     container.addEventListener('scroll', onScroll, { passive: true });
+    const onWindowResize = schedule(measure);
+    window.addEventListener('resize', onWindowResize);
     // Rows change height as they mount, stream and load older pages.
     const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule(measure));
     if (resizeObserver) {
@@ -115,6 +137,7 @@ function ChatTimeline({
     }
     return () => {
       container.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onWindowResize);
       resizeObserver?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
@@ -200,7 +223,12 @@ function ChatTimeline({
   const previewTime = previewEntry ? formatMessageTimestamp(previewEntry.timestamp)?.short : null;
 
   return (
-    <div className="relative z-20 flex w-0 flex-shrink-0 flex-col sm:w-5" data-testid="chat-timeline">
+    <div
+      ref={columnRef}
+      className="relative z-20 flex w-0 flex-shrink-0 flex-col sm:w-5"
+      style={edgeClearance.rail ? { marginRight: edgeClearance.rail } : undefined}
+      data-testid="chat-timeline"
+    >
       <button
         type="button"
         data-chat-timeline-toggle
@@ -257,7 +285,8 @@ function ChatTimeline({
         <div
           ref={panelRef}
           data-testid="chat-timeline-list"
-          className="absolute right-full top-12 mr-2 flex max-h-[min(32rem,calc(100%-5rem))] w-80 max-w-[calc(100vw-1.5rem)] flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-xl sm:top-2"
+          className="absolute right-full top-12 mr-2 flex max-h-[min(32rem,calc(100%-5rem))] w-80 max-w-[calc(100vw-4rem)] flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-xl sm:top-2"
+          style={edgeClearance.list ? { marginRight: 8 + edgeClearance.list } : undefined}
         >
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <span className="text-xs font-medium">
