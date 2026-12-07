@@ -87,6 +87,8 @@ const header = (activeTab: AppTab) => (
       onMenuClick={() => undefined}
       onRenameSession={async () => true}
       agentAsks={null}
+      onOpenPinChat={() => undefined}
+      onOpenPinPath={() => undefined}
     />
   </WebSocketProvider>
 );

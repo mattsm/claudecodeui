@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 
 import { agentAsksService } from '@/modules/agent-asks/agent-asks.service.js';
+import { agentPinsService } from '@/modules/agent-asks/agent-pins.service.js';
 import type { AgentAskOrigin } from '@/modules/agent-asks/agent-asks.service.js';
 import { AppError, asyncHandler, createApiSuccessResponse, secretsMatch } from '@/shared/utils.js';
 
@@ -52,6 +53,23 @@ router.post(
         return;
       case 'close_ask':
         res.json(createApiSuccessResponse(agentAsksService.withdraw(input.id, input.reason, origin)));
+        return;
+      case 'pin':
+        res.json(createApiSuccessResponse(agentPinsService.pin({
+          key: input.key,
+          title: input.title,
+          detail: input.detail,
+          state: input.state,
+          link: input.link,
+          expiresInMinutes: input.expires_in_minutes,
+          origin,
+        })));
+        return;
+      case 'unpin':
+        res.json(createApiSuccessResponse(agentPinsService.unpin(input.key)));
+        return;
+      case 'list_pins':
+        res.json(createApiSuccessResponse(agentPinsService.list()));
         return;
       default:
         throw new AppError(`Unknown tool "${req.params.toolName}".`, {

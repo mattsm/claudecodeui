@@ -268,6 +268,8 @@ export function useChatRealtimeHandlers({
         // transcript row either: stored as one, it has no id and the store's
         // readers fail on it.
         case 'agent_asks_changed':
+        // Owned by the agent-pins module, for the same reason.
+        case 'agent_pins_changed':
           return;
 
         default:

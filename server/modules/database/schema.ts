@@ -154,6 +154,33 @@ CREATE TABLE IF NOT EXISTS agent_asks (
 );
 `;
 
+/**
+ * Small status items agents pin to the top bar, such as a running lab. An
+ * agent picks `pin_key`, so a second call with the same key updates the pin in
+ * place. The session columns follow `agent_asks`: `session_id` is the chat
+ * that last set the pin and may be NULL until that chat is indexed.
+ */
+export const AGENT_PINS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS agent_pins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pin_key TEXT NOT NULL UNIQUE,
+    session_id TEXT,
+    provider_session_id TEXT,
+    chat_label TEXT,
+    project_path TEXT,
+    title TEXT NOT NULL,
+    detail TEXT,
+    -- running | ok | warning | error | idle, or NULL for no dot
+    state TEXT,
+    -- An http(s) URL or an absolute local path.
+    link TEXT,
+    -- With no update for this long the pin fades; after twice as long it is removed.
+    expires_after_minutes INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`;
+
 export const SESSIONS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT NOT NULL,

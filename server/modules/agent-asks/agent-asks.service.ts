@@ -110,9 +110,10 @@ function findSessionId(id: string): string | null {
 /**
  * The chat a tool call belongs to. Returns null when the provider session id
  * is not indexed yet: the item is then stored without a chat and adopted once
- * the session shows up.
+ * the session shows up. Also used by the pins service, whose tools share this
+ * MCP server and its way of naming the chat.
  */
-function resolveOriginSession(origin: AgentAskOrigin): string | null {
+export function resolveOriginSession(origin: AgentAskOrigin): string | null {
   const chat = origin.chat?.trim();
   if (chat) {
     const byId = findSessionId(chat);
@@ -142,7 +143,8 @@ function resolveOriginSession(origin: AgentAskOrigin): string | null {
   );
 }
 
-function readText(value: unknown, field: string, maxLength: number): string {
+/** A required, trimmed text field. Also used by the pins service. */
+export function readText(value: unknown, field: string, maxLength: number): string {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text) {
     throw new AppError(`${field} is required.`, { code: 'INVALID_REQUEST_BODY', statusCode: 400 });
@@ -156,7 +158,8 @@ function readText(value: unknown, field: string, maxLength: number): string {
   return text;
 }
 
-function readOptionalText(value: unknown, field: string, maxLength: number): string | null {
+/** An optional text field: null when missing or blank. Also used by the pins service. */
+export function readOptionalText(value: unknown, field: string, maxLength: number): string | null {
   if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
     return null;
   }

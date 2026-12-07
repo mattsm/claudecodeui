@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stdio MCP server that lets an agent record questions and acknowledgement
-// requests for the user. It only forwards each call to the CloudCLI server.
+// requests for the user, and pin status items to the top bar. It only forwards each call to the CloudCLI server.
 
 type JsonRpcRequest = {
   jsonrpc: '2.0';
@@ -70,6 +70,58 @@ const tools = [
       },
       required: ['id'],
     },
+  },
+  {
+    name: 'pin',
+    description:
+      'Pin a short status item to the CloudCLI top bar, where the user sees it from every chat, or update the pin '
+      + 'with the same key. Use it for something that runs for a while and that the user wants to keep an eye on, '
+      + 'such as a running lab or a long build. Call it again with the same key to change the state or the detail; '
+      + 'a field you leave out keeps its value, an empty string clears it. Keys are shared by all chats, so another '
+      + 'chat can update or unpin the same item. A pin with no update for expires_in_minutes fades, and after twice '
+      + 'that long it is removed. Call unpin when the thing stops.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: {
+          type: 'string',
+          description: 'Your name for the pin, for example "lab-3". Letters, digits and . _ : / -, at most 80.',
+        },
+        title: { type: 'string', description: 'What the top bar shows, at most 80 characters. Required for a new pin.' },
+        detail: { type: 'string', description: 'Optional: one line shown when the user opens the pin.' },
+        state: {
+          type: 'string',
+          enum: ['running', 'ok', 'warning', 'error', 'idle'],
+          description: 'Optional: shown as a coloured dot.',
+        },
+        link: {
+          type: 'string',
+          description: 'Optional: an http(s) URL, or an absolute file path that CloudCLI opens in its side panel.',
+        },
+        expires_in_minutes: {
+          type: 'number',
+          description: 'Optional: minutes without an update before the pin fades (default 240, at most 10080).',
+        },
+        chat: CHAT_PROPERTY,
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'unpin',
+    description: 'Remove the top bar pin with this key, for example when the lab it shows has stopped.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'The key the pin was made with.' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'list_pins',
+    description: 'List every top bar pin, from every chat, with its key, state and the chat that last set it.',
+    inputSchema: { type: 'object', properties: {} },
   },
 ];
 

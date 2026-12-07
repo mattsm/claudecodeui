@@ -164,6 +164,8 @@ function WorkspaceMain({
         onMenuClick={onMenuClick}
         onRenameSession={onRenameSession}
         agentAsks={selectedSession && activeTab === 'chat' ? agentAsksPanel : null}
+        onOpenPinChat={onNavigateToSession}
+        onOpenPinPath={openFileInEditor}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">

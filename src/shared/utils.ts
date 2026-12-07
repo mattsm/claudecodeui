@@ -213,6 +213,24 @@ export const playChatCompletionSound = (options = {}): Promise<void> => playNoti
 
 // ---------------------------
 
+//----------------- TIMES ------------
+
+/**
+ * How long ago an ISO instant was, in the shortest form: "now", "5m", "3h",
+ * "2d". `now` is passed in so a list can re-render all its ages from one
+ * timer. Used by the agent-asks panel and the agent-pins top bar.
+ */
+export function formatShortAge(isoTime: string, now: number): string {
+  const minutes = Math.max(0, Math.round((now - new Date(isoTime).getTime()) / 60_000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+// ---------------------------
+
 //----------------- DOCUMENT TITLE ------------
 
 /** Browser tab title shown when no project or session is selected. Private to the title helpers. */

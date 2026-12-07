@@ -9,7 +9,7 @@ import { useSessionAgentAsks } from '@/modules/agent-asks/hooks/useSessionAgentA
 import { Markdown } from '@/modules/chat';
 import { usePaletteOps } from '@/modules/command-palette';
 import type { AgentAsk } from '@/shared/types';
-import { cn } from '@/shared/utils';
+import { cn, formatShortAge } from '@/shared/utils';
 
 type AgentAsksPanelProps = {
   sessionId: string;
@@ -20,15 +20,6 @@ type AgentAsksPanelProps = {
   /** Opens another chat that has open items. */
   onNavigateToSession: (sessionId: string) => void;
 };
-
-function formatAge(isoTime: string, now: number): string {
-  const minutes = Math.max(0, Math.round((now - new Date(isoTime).getTime()) / 60_000));
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.round(hours / 24)}d`;
-}
 
 type OpenAskCardProps = {
   ask: AgentAsk;
@@ -86,7 +77,7 @@ function OpenAskCard({ ask, now, onResolve }: OpenAskCardProps) {
           {isQuestion ? t('agentAsks.question', 'Question') : t('agentAsks.ack', 'Needs your ack')}
         </span>
         <span className="tabular-nums">#{ask.id}</span>
-        <time className="ml-auto tabular-nums" dateTime={ask.createdAt}>{formatAge(ask.createdAt, now)}</time>
+        <time className="ml-auto tabular-nums" dateTime={ask.createdAt}>{formatShortAge(ask.createdAt, now)}</time>
         <button
           type="button"
           onClick={() => void send('dismiss')}
@@ -276,7 +267,7 @@ export default function AgentAsksPanel({ sessionId, sessionTitle, isMobile, onCl
                       {ask.sessionTitle}
                     </span>
                     <span className="tabular-nums">#{ask.id}</span>
-                    <time className="tabular-nums" dateTime={ask.createdAt}>{formatAge(ask.createdAt, now)}</time>
+                    <time className="tabular-nums" dateTime={ask.createdAt}>{formatShortAge(ask.createdAt, now)}</time>
                   </div>
                   <p className="break-words font-medium leading-snug text-foreground">{ask.title}</p>
                   {ask.details && (

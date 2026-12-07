@@ -54,7 +54,7 @@ import {
     scheduledMessagesRoutes,
 } from './modules/scheduled-messages/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
-import { agentAsksMcpRoutes, agentAsksRoutes, agentAsksService } from './modules/agent-asks/index.js';
+import { agentAsksMcpRoutes, agentAsksRoutes, agentAsksService, agentPinsRoutes } from './modules/agent-asks/index.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
@@ -228,6 +228,7 @@ app.use('/api/scheduled-messages', authenticateToken, parseAuthenticatedBody, sc
 // Agent questions and acknowledgements: the panel (protected) and the agent tools (local token protected)
 app.use('/api/agent-asks', authenticateToken, parseAuthenticatedBody, agentAsksRoutes);
 app.use('/api/agent-asks-mcp', parsePublicBody, agentAsksMcpRoutes);
+app.use('/api/agent-pins', authenticateToken, agentPinsRoutes);
 
 // Agent API Routes (uses API key authentication)
 app.use('/api/agent', parsePublicBody, agentRoutes);

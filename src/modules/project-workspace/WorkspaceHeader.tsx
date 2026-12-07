@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { useTranslation } from 'react-i18next';
 
 import { AgentAsksButton } from '@/modules/agent-asks';
+import { TopBarPins } from '@/modules/agent-pins';
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
@@ -23,6 +24,10 @@ type WorkspaceHeaderProps = {
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
   /** Counts and toggle for the panel of items the chat's agent waits on the user for; null when no chat is on screen. */
   agentAsks: { isVisible: boolean; openCount: number; otherOpenCount: number; toggle: () => void } | null;
+  /** Opens the chat that set a top bar pin. */
+  onOpenPinChat: (sessionId: string) => void;
+  /** Opens a pin's local file in the editor side panel. */
+  onOpenPinPath: (path: string) => void;
 };
 
 /** Rendered by WorkspaceMain to show the workspace title and chat connection status alongside the scrollable tab bar. */
@@ -37,6 +42,8 @@ export default function WorkspaceHeader({
   onMenuClick,
   onRenameSession,
   agentAsks,
+  onOpenPinChat,
+  onOpenPinPath,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -102,7 +109,7 @@ export default function WorkspaceHeader({
   return (
     <header className="pwa-header-safe flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-        <div className="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]">
+        <div className="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[0_1_18rem]">
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
           <WorkspaceTitle
             activeTab={activeTab}
@@ -120,9 +127,17 @@ export default function WorkspaceHeader({
               onToggle={agentAsks.toggle}
             />
           )}
+          {isMobile && <TopBarPins compact onOpenChat={onOpenPinChat} onOpenPath={onOpenPinPath} />}
         </div>
 
-        <div className="-mx-3 min-w-0 sm:mx-0 sm:flex-1">
+        {!isMobile && (
+          <div className="hidden min-w-0 flex-[1_1_0%] sm:flex">
+            <TopBarPins compact={false} onOpenChat={onOpenPinChat} onOpenPath={onOpenPinPath} />
+          </div>
+        )}
+
+        {/* Grows only by its content, so pins take the spare room and never push the tabs out. */}
+        <div className="-mx-3 min-w-0 sm:mx-0 sm:flex-[0_1_auto]">
           <div className="relative ml-auto w-fit max-w-full">
             {canScrollLeft && (
               <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-background via-background/90 to-transparent" />

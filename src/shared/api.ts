@@ -324,6 +324,12 @@ export const api = {
       post(`/api/agent-asks/${id}/resolve`, body),
   },
 
+  // Status items agents pin to the top bar.
+  agentPins: {
+    list: () => get('/api/agent-pins'),
+    remove: (id: number) => del(`/api/agent-pins/${id}`),
+  },
+
   // Workspace file tree
   readFile: (projectId: string, filePath: string, allowOutside = false) =>
     get(`/api/file-tree/projects/${projectId}/file${query(allowOutside ? { filePath, allowOutside: '1' } : { filePath })}`),
