@@ -1853,6 +1853,9 @@ async function queryClaudeSDK(
   // The holder-backed process, when the CLI runs in the holder.
   const held: { process: HeldClaudeProcess | null; lastState: string } = { process: null, lastState: '' };
   if (adopting) {
+    // Owned from here, before the awaits below: a turn sent meanwhile must not
+    // take this process for one that no server took over.
+    ownedHeldProcessIds.add(adopting.id);
     turnCompleteSent = adopting.meta.turnActive !== true;
     sessionCreatedSent = true;
     if (typeof adopting.meta.providerSessionId === 'string' && adopting.meta.providerSessionId) {
@@ -1871,6 +1874,10 @@ async function queryClaudeSDK(
     }
   }
 
+  // When the run began waiting for the follow-up turn of unread steered
+  // messages (see awaitSteerFollowUp), or null when it is not waiting.
+  let steerFollowUpSince: number | null = null;
+
   // Stores what the next server needs to take this process over. Sent only
   // when it changed.
   const publishHeldState = () => {
@@ -1887,6 +1894,7 @@ async function queryClaudeSDK(
       sawTaskEventThisTurn,
       pendingSteerIds: Array.from(pendingSteerIds),
       deliveredTurnIds: Array.from(deliveredTurnIds),
+      steerFollowUpSince,
       // Grows when a prompt is answered with "always allow".
       allowedTools: resolvedSdkOptions?.allowedTools ?? null,
       disallowedTools: resolvedSdkOptions?.disallowedTools ?? null,
@@ -2500,18 +2508,25 @@ async function queryClaudeSDK(
     // arrives within milliseconds); the grace timer only covers a CLI that
     // drops them instead, so the run cannot sit "processing" until the idle
     // ceiling with nothing coming.
-    const awaitSteerFollowUp = () => {
+    const awaitSteerFollowUp = (since = Date.now()) => {
       if (steerFollowUpTimer) {
         clearTimeout(steerFollowUpTimer);
       }
+      steerFollowUpSince = since;
       steerFollowUpTimer = setTimeout(() => {
         steerFollowUpTimer = null;
+        steerFollowUpSince = null;
         console.warn(`[Claude SDK] Steered message(s) never started a follow-up turn for session ${sessionKey()}; ending the run.`);
         pendingSteerIds.clear();
         settleTurnResult();
-      }, STEER_FOLLOW_UP_GRACE_MS);
+      }, Math.max(0, since + STEER_FOLLOW_UP_GRACE_MS - Date.now()));
       steerFollowUpTimer.unref?.();
     };
+
+    // The earlier server was waiting for that follow-up turn; wait out the rest.
+    if (adopting && typeof adopting.meta.steerFollowUpSince === 'number' && pendingSteerIds.size > 0) {
+      awaitSteerFollowUp(adopting.meta.steerFollowUpSince);
+    }
 
     // Process streaming messages
     logRunStart();
@@ -2566,6 +2581,7 @@ async function queryClaudeSDK(
       if (steerFollowUpTimer && message.type === 'system' && message.subtype === 'init') {
         clearTimeout(steerFollowUpTimer);
         steerFollowUpTimer = null;
+        steerFollowUpSince = null;
       }
 
       // The CLI's echo of a message it read from stdin (see `extraArgs`).
@@ -2579,6 +2595,7 @@ async function queryClaudeSDK(
           if (steerFollowUpTimer && pendingSteerIds.size === 0) {
             clearTimeout(steerFollowUpTimer);
             steerFollowUpTimer = null;
+            steerFollowUpSince = null;
           }
           // Shown now, where Claude read it, on every tab watching the run.
           for (const steered of context.normalizeMessage(transformMessage(message), capturedSessionId || sessionId || null)) {
@@ -2588,6 +2605,8 @@ async function queryClaudeSDK(
             ws.send(steered);
           }
         }
+        // The CLI has read it: a takeover from here must not wait for it.
+        publishHeldState();
         continue;
       }
 
@@ -2860,6 +2879,9 @@ async function queryClaudeSDK(
     }
     if (held.process) {
       ownedHeldProcessIds.delete(held.process.id);
+    }
+    if (adopting) {
+      ownedHeldProcessIds.delete(adopting.id);
     }
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
     // process (and its MCP servers) alive until the server exits.

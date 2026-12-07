@@ -398,6 +398,18 @@ async function startServer() {
 
         console.log(`${terminalTextStyles.info('[INFO]')} To run in development mode with hot-module replacement, go to http://${DISPLAY_HOST}:${VITE_PORT}`);
    
+        // Chats whose processes outlived the previous server go on here.
+        // Before listening, so no new turn or scheduled message can reach one
+        // of these chats before its process is taken over.
+        try {
+            const adopted = await adoptHeldChatRuns({ runtime: providerRuntimeService });
+            if (adopted > 0) {
+                console.log(`${terminalTextStyles.info('[INFO]')} Took over ${adopted} chat(s) left running by the previous CloudCLI process`);
+            }
+        } catch (error) {
+            console.warn('[WARN] Could not take over held chat processes:', getErrorMessage(error));
+        }
+
         server.listen(SERVER_PORT, HOST, async () => {
             const appInstallPath = APP_ROOT;
             await writeLocalServerMarker().catch((error) => {
@@ -425,17 +437,6 @@ async function startServer() {
                 .catch((error) => {
                     console.warn('[WARN] Could not check for leftover OpenCode servers:', getErrorMessage(error));
                 });
-
-            // Chats whose processes outlived the previous server go on here.
-            // First, so a scheduled message for one of them waits its turn.
-            try {
-                const adopted = await adoptHeldChatRuns({ runtime: providerRuntimeService });
-                if (adopted > 0) {
-                    console.log(`${terminalTextStyles.info('[INFO]')} Took over ${adopted} chat(s) left running by the previous CloudCLI process`);
-                }
-            } catch (error) {
-                console.warn('[WARN] Could not take over held chat processes:', getErrorMessage(error));
-            }
 
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();

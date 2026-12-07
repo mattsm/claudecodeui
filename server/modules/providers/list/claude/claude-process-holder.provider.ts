@@ -211,6 +211,11 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
   private exited = false;
   // Elicitation requests the CLI sent that nothing has answered yet, by id.
   private readonly openElicitations = new Map<string, string>();
+  // Stored ones still to hand to the SDK, once the holder's replay is read:
+  // a cancel or an exit in that replay withdraws them first.
+  private readonly handover = new Map<string, string>();
+  // The last line the holder replays on attach; set by its hello.
+  private replayEnd: number | null = null;
 
   constructor(socketPath: string, request: HeldProcessRequest, hooks: HeldProcessHooks = {}) {
     super();
@@ -253,7 +258,7 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
       const id = readElicitationRequestId(line);
       if (id) {
         this.openElicitations.set(id, line);
-        this.stdout.write(`${line}\n`);
+        this.handover.set(id, line);
       }
     }
     this.socket.on('data', (chunk: string) => this.readFrames(chunk));
@@ -351,19 +356,35 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
     const output = line.slice(space + 1);
     const elicitationId = readElicitationRequestId(output);
     if (elicitationId) {
-      // Already handed over from the previous server's record.
-      if (this.openElicitations.has(elicitationId)) {
+      if (this.handover.delete(elicitationId)) {
+        // The replay brings the request itself; pass it on once, below.
+      } else if (this.openElicitations.has(elicitationId)) {
         return;
+      } else {
+        this.openElicitations.set(elicitationId, output);
+        this.publishOpenElicitations();
       }
-      this.openElicitations.set(elicitationId, output);
-      this.publishOpenElicitations();
     } else {
       const cancelled = readSettledRequestId(output);
-      if (cancelled && this.openElicitations.delete(cancelled)) {
-        this.publishOpenElicitations();
+      if (cancelled) {
+        this.handover.delete(cancelled);
+        if (this.openElicitations.delete(cancelled)) {
+          this.publishOpenElicitations();
+        }
       }
     }
     this.stdout.write(`${output}\n`);
+    if (this.replayEnd !== null && seq >= this.replayEnd) {
+      this.handOver();
+    }
+  }
+
+  private handOver(): void {
+    for (const line of this.handover.values()) {
+      this.stdout.write(`${line}\n`);
+    }
+    this.handover.clear();
+    this.replayEnd = null;
   }
 
   private publishOpenElicitations(): void {
@@ -374,6 +395,15 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
     switch (message.t) {
       case 'hello':
         this.pid = typeof message.pid === 'number' ? message.pid : null;
+        if (message.exited) {
+          // Nobody is left to answer them.
+          this.handover.clear();
+        } else if (this.handover.size > 0) {
+          this.replayEnd = typeof message.nextSeq === 'number' ? message.nextSeq - 1 : 0;
+          if (!(typeof message.buffered === 'number' && message.buffered > 0)) {
+            this.handOver();
+          }
+        }
         if (typeof message.lost === 'number' && message.lost > 0) {
           console.warn(`[Claude holder] ${this.id}: ${message.lost} line(s) of output were dropped before this server attached`);
         }
@@ -390,6 +420,7 @@ export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
         );
         return;
       case 'error':
+        this.handover.clear();
         this.emit('error', Object.assign(new Error(String(message.message ?? 'Process holder error')), {
           code: typeof message.code === 'string' ? message.code : undefined,
         }));

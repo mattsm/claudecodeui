@@ -35,7 +35,10 @@ process.stdin.on('data', (chunk) => {
     buffered = buffered.slice(nl + 1);
     const burst = /^burst (\\d+)$/.exec(line);
     const later = /^exit-later (\\d+)$/.exec(line);
-    if (line.startsWith('emit ')) {
+    const emitLater = /^emit-later (\\d+) (.*)$/.exec(line);
+    if (emitLater) {
+      setTimeout(() => process.stdout.write(emitLater[2] + '\\n'), Number(emitLater[1]));
+    } else if (line.startsWith('emit ')) {
       process.stdout.write(line.slice(5) + '\\n');
     } else if (later) {
       process.stderr.write('exiting soon\\n');
@@ -341,6 +344,58 @@ test('an elicitation nobody answered is handed to the next server, and an answer
     assert.equal(secondLines.filter((line) => line === request).length, 1);
 
     second.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'elicit-1', response: { action: 'decline' } } })}\n`);
+    await waitFor(async () => {
+      const [after] = (await listHeldProcesses(harness.socket)).processes;
+      return Array.isArray(after?.meta.openElicitations) && after.meta.openElicitations.length === 0;
+    });
+    second.stdin.end();
+    await new Promise((resolve) => second.once('exit', resolve));
+  });
+});
+
+test('a holder that cannot start exits with an error, so systemd starts it again', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'holder-fail-'));
+  try {
+    // The socket's directory cannot be made: its parent is a file.
+    await writeFile(path.join(dir, 'file'), '');
+    const holder = spawn(process.execPath, [HOLDER_SCRIPT, path.join(dir, 'file', 'run', 'holder.sock')], { stdio: 'ignore' });
+    const code = await new Promise<number | null>((resolve) => holder.once('exit', (exitCode) => resolve(exitCode)));
+    assert.equal(code, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an elicitation the CLI cancelled while no server was attached is not handed over', async () => {
+  await withHolder({}, async (harness) => {
+    const request = JSON.stringify({
+      type: 'control_request',
+      request_id: 'elicit-2',
+      request: { subtype: 'elicitation', mcp_server_name: 'asks', message: 'Pick one' },
+    });
+    const cancel = JSON.stringify({ type: 'control_cancel_request', request_id: 'elicit-2' });
+    const stderr: string[] = [];
+    const first = spawnFake(harness, 'p-cancel', {}, (data) => stderr.push(data));
+    const firstLines = collectStdout(first);
+    first.stdin.write(`emit ${request}\n`);
+    await waitFor(() => firstLines.includes(request));
+    first.stdin.write(`emit-later 300 ${cancel}\n`);
+    await waitFor(async () => {
+      const [entry] = (await listHeldProcesses(harness.socket)).processes;
+      return Array.isArray(entry?.meta.openElicitations) && entry.meta.openElicitations.length === 1;
+    });
+    dropConnection(first);
+    // The MCP server gave up while nobody was attached.
+    await waitFor(async () => ((await listHeldProcesses(harness.socket)).processes[0]?.buffered ?? 0) >= 1);
+
+    const [entry] = (await listHeldProcesses(harness.socket)).processes;
+    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p-cancel' }, {
+      openElicitations: entry.meta.openElicitations as string[],
+    });
+    const secondLines = collectStdout(second);
+    await waitFor(() => secondLines.includes(cancel));
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal(secondLines.includes(request), false);
     await waitFor(async () => {
       const [after] = (await listHeldProcesses(harness.socket)).processes;
       return Array.isArray(after?.meta.openElicitations) && after.meta.openElicitations.length === 0;

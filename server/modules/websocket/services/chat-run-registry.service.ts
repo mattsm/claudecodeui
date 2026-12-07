@@ -316,6 +316,8 @@ export const chatRunRegistry = {
       status: input.running ? 'running' : 'completed',
       firstSeq: Math.max(Date.now(), sessionSeqFloor.get(input.appSessionId) ?? 0),
     });
+    // Recorded now: the run may send nothing before the session's next run.
+    sessionSeqFloor.set(input.appSessionId, run.lastSeq);
     if (!input.running) {
       run.completedAt = Date.now();
       evictRunLater(run);

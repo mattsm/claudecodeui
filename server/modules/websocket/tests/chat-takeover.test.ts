@@ -174,3 +174,16 @@ test('a session\'s next run keeps counting from its last seq, so a reconnect sti
     );
   });
 });
+
+test('the next run counts past a taken-over run even when that run sent nothing', async () => {
+  await withGateway([heldSession('chat-holding-work', false)], async ({ dependencies }) => {
+    const before = Date.now();
+    await adoptHeldChatRuns(dependencies);
+    const next = chatRunRegistry.startRun({
+      appSessionId: 'chat-holding-work', provider: 'claude', providerSessionId: null, connection: null, userId: 1,
+    });
+    assert.ok(next);
+    next.writer.send({ kind: 'text', role: 'assistant', content: 'first event', sessionId: 'native', provider: 'claude' } as never);
+    assert.ok((next.events[0]?.seq ?? 0) > before);
+  });
+});
