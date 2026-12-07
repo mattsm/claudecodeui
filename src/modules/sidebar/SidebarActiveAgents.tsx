@@ -131,9 +131,11 @@ export default function SidebarActiveAgents({
         <span className="text-foreground">{t('activeAgents.title', 'Active now')}</span>
         <span className="ml-auto tabular-nums text-muted-foreground">
           {t('activeAgents.counts', {
-            defaultValue: '{{chats}} chats, {{agents}} tasks',
+            defaultValue: '{{chats}} {{chatWord}}, {{agents}} {{taskWord}}',
             chats: chats.length,
+            chatWord: chats.length === 1 ? 'chat' : 'chats',
             agents: agentCount,
+            taskWord: agentCount === 1 ? 'task' : 'tasks',
           })}
         </span>
       </div>
@@ -184,7 +186,7 @@ export default function SidebarActiveAgents({
 
               {(chat.activity.tasks ?? []).length > 0 && (
                 <ul className="ml-4 space-y-0.5 border-l border-border/60 pl-2">
-                  {(chat.activity.tasks ?? []).map((task) => {
+                  {[...(chat.activity.tasks ?? [])].sort((first, second) => Number(Boolean(first.nested)) - Number(Boolean(second.nested))).map((task) => {
                     const { kind, label } = describeTask(task, t);
                     const taskModel = formatModel(task.model);
                     const stopLabel = t('activeAgents.stop', { defaultValue: 'Stop {{label}}', label });
