@@ -21,7 +21,7 @@ import {
     providerRuntimeService,
     reapOrphanedOpenCodeServers,
 } from '@/modules/providers/index.js';
-import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
+import { adoptHeldChatRuns, chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
@@ -425,6 +425,17 @@ async function startServer() {
                 .catch((error) => {
                     console.warn('[WARN] Could not check for leftover OpenCode servers:', getErrorMessage(error));
                 });
+
+            // Chats whose processes outlived the previous server go on here.
+            // First, so a scheduled message for one of them waits its turn.
+            try {
+                const adopted = await adoptHeldChatRuns({ runtime: providerRuntimeService });
+                if (adopted > 0) {
+                    console.log(`${terminalTextStyles.info('[INFO]')} Took over ${adopted} chat(s) left running by the previous CloudCLI process`);
+                }
+            } catch (error) {
+                console.warn('[WARN] Could not take over held chat processes:', getErrorMessage(error));
+            }
 
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();

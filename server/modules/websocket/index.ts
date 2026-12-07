@@ -8,4 +8,7 @@ export { broadcastSessionArchiveChanged, broadcastSessionUpserted, broadcastSess
 // runDetachedChatTurn: used by the scheduled-messages module to run a turn
 // from a timer, with no socket to stream to or report errors on.
 export { RUN_IN_PROGRESS_ERROR, deliverQueuedTurnToHeldSession, runDetachedChatTurn } from './services/chat-websocket.service.js';
+// adoptHeldChatRuns: called by the server entry point at startup to take over
+// the chats whose processes outlived the previous server in the process holder.
+export { adoptHeldChatRuns } from './services/chat-websocket.service.js';
 export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';

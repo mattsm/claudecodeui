@@ -4,6 +4,7 @@ import type {
   CliVersionProbe,
   FetchHistoryOptions,
   FetchHistoryResult,
+  HeldChatSession,
   LLMProvider,
   McpScope,
   NormalizedMessage,
@@ -94,6 +95,18 @@ export interface IProviderRuntime {
    * runtime that keeps its CLI's input open past a turn implements this.
    */
   deliverToHeldSession?(sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
+  /**
+   * Chats whose process an earlier server left running in the process holder
+   * (CLOUDCLI_HOLDER_SOCKET). Read once at startup by the chat gateway, which
+   * registers a run for each and passes it to `adopt`. Only a runtime that can
+   * start its process in the holder implements this.
+   */
+  listHeldSessions?(): Promise<HeldChatSession[]>;
+  /**
+   * Takes over one held chat: its events go through `writer` as if this server
+   * had started the run. Resolves when the process ends.
+   */
+  adopt?(session: HeldChatSession, writer: ProviderRuntimeWriter, context: ProviderRuntimeContext): Promise<unknown>;
 }
 
 /**

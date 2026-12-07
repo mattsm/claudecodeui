@@ -1,0 +1,330 @@
+/**
+ * Client of the process holder (scripts/holder/cloudcli-holder.mjs).
+ *
+ * With CLOUDCLI_HOLDER_SOCKET set, a chat's Claude Code process is started by
+ * the holder, a separate service, instead of as a child of this server. The
+ * Agent SDK talks to it through a socket-backed stand-in for the child
+ * process, so the process keeps running when the server stops, and the next
+ * server attaches to it again.
+ */
+
+import { EventEmitter } from 'node:events';
+import net from 'node:net';
+import { PassThrough, Writable } from 'node:stream';
+
+import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+
+import type { AnyRecord, HeldProcessSummary } from '@/shared/types.js';
+
+/** Protocol version this server speaks; the holder refuses any other. */
+const HOLDER_PROTOCOL_VERSION = 1;
+
+/** How long a `list` request may take before the holder counts as down. */
+const HOLDER_LIST_TIMEOUT_MS = 2000;
+
+// Set as this server exits. The SDK kills every process it spawned from its
+// own `exit` handler; for a held process that must only drop the connection,
+// or a restart would end every chat. Registered when this module loads, which
+// is before the SDK spawns anything, so it runs before the SDK's handler.
+let serverExiting = false;
+process.once('exit', () => {
+  serverExiting = true;
+});
+
+/**
+ * The holder socket from CLOUDCLI_HOLDER_SOCKET, or null when the holder is off.
+ * Used by the Claude runtime for every chat run and at startup.
+ */
+export function readHolderSocketPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const value = env.CLOUDCLI_HOLDER_SOCKET?.trim();
+  return value ? value : null;
+}
+
+/**
+ * Asks the holder for every process it holds. Rejects when the holder cannot
+ * be reached or answers with another protocol version. Used by the Claude
+ * runtime to adopt held processes at startup and to check the holder is up
+ * before a run spawns through it.
+ */
+export function listHeldProcesses(
+  socketPath: string,
+  timeoutMs = HOLDER_LIST_TIMEOUT_MS,
+): Promise<{ holderVersion: string; processes: HeldProcessSummary[] }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(socketPath);
+    let received = '';
+    let settled = false;
+    const finish = (error: Error | null, value?: { holderVersion: string; processes: HeldProcessSummary[] }) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) {
+        reject(error);
+      } else {
+        resolve(value!);
+      }
+    };
+    const timer = setTimeout(() => finish(new Error('The process holder did not answer.')), timeoutMs);
+    socket.setEncoding('utf8');
+    socket.on('connect', () => {
+      socket.write(`${JSON.stringify({ op: 'list', v: HOLDER_PROTOCOL_VERSION })}\n`);
+    });
+    socket.on('data', (chunk: string) => {
+      received += chunk;
+      const newline = received.indexOf('\n');
+      if (newline < 0) {
+        return;
+      }
+      const line = received.slice(0, newline);
+      try {
+        const answer = JSON.parse(line.slice(1)) as AnyRecord;
+        if (answer.t !== 'list') {
+          finish(new Error(String(answer.message ?? 'The process holder refused the request.')));
+          return;
+        }
+        finish(null, {
+          holderVersion: String(answer.holder ?? ''),
+          processes: Array.isArray(answer.processes) ? answer.processes as HeldProcessSummary[] : [],
+        });
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    socket.on('error', (error) => finish(error));
+    socket.on('close', () => finish(new Error('The process holder closed the connection.')));
+  });
+}
+
+type HeldProcessRequest =
+  | { op: 'spawn'; id: string; spawn: SpawnOptions; meta: AnyRecord }
+  | { op: 'attach'; id: string };
+
+type HeldProcessHooks = {
+  /** Receives the process's stderr, which the SDK only reads from its own spawn. */
+  onStderr?: (data: string) => void;
+};
+
+/**
+ * A Claude Code process held by the holder, shaped as the SDK's
+ * `SpawnedProcess`. Returned from the SDK's `spawnClaudeCodeProcess` option,
+ * for a new process (`spawn`) or one an earlier server started (`attach`).
+ *
+ * The holder numbers each stdout line and keeps it until it is acked, so a
+ * server that dies mid-stream loses nothing: the next one is sent every line
+ * after the last ack. Lines are acked once they are handed to the SDK.
+ */
+export class HeldClaudeProcess extends EventEmitter implements SpawnedProcess {
+  readonly id: string;
+  readonly stdin: Writable;
+  readonly stdout = new PassThrough();
+  killed = false;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  /** The CLI's pid, once the holder has said it. */
+  pid: number | null = null;
+
+  private readonly socket: net.Socket;
+  private readonly hooks: HeldProcessHooks;
+  private received = '';
+  private stdinPartial = '';
+  private lastSeq = 0;
+  private ackScheduled = false;
+  private exited = false;
+
+  constructor(socketPath: string, request: HeldProcessRequest, hooks: HeldProcessHooks = {}) {
+    super();
+    this.id = request.id;
+    this.hooks = hooks;
+    this.socket = net.connect(socketPath);
+    this.socket.setEncoding('utf8');
+    // Written before the connection is up: net queues it, and the request has
+    // to be the first line the holder reads.
+    const header = request.op === 'spawn'
+      ? {
+        op: 'spawn',
+        v: HOLDER_PROTOCOL_VERSION,
+        id: request.id,
+        command: request.spawn.command,
+        args: request.spawn.args,
+        cwd: request.spawn.cwd,
+        env: request.spawn.env,
+        meta: request.meta,
+      }
+      : { op: 'attach', v: HOLDER_PROTOCOL_VERSION, id: request.id };
+    this.socket.write(`${JSON.stringify(header)}\n`);
+
+    this.stdin = new Writable({
+      decodeStrings: false,
+      write: (chunk: unknown, _encoding, callback) => {
+        this.writeInput(typeof chunk === 'string' ? chunk : String(chunk));
+        callback();
+      },
+      final: (callback) => {
+        if (this.stdinPartial) {
+          this.writeInput('\n');
+        }
+        this.sendControl({ t: 'end' });
+        callback();
+      },
+    });
+
+    this.socket.on('data', (chunk: string) => this.readFrames(chunk));
+    this.socket.on('error', (error) => {
+      if (!this.exited && this.lastSeq === 0 && this.pid === null) {
+        this.emit('error', error);
+      }
+    });
+    this.socket.on('close', () => {
+      if (!this.exited && !serverExiting) {
+        // The holder went away without reporting an exit, and the process with it.
+        this.finish(null, 'SIGKILL');
+      }
+    });
+    if (request.op === 'spawn' && request.spawn.signal) {
+      request.spawn.signal.addEventListener('abort', () => this.kill('SIGTERM'), { once: true });
+    }
+  }
+
+  /** Stores state on the holder that the next server reads when it adopts this process. */
+  updateMeta(meta: AnyRecord): void {
+    this.sendControl({ t: 'meta', meta });
+  }
+
+  kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+    if (this.exited) {
+      return false;
+    }
+    this.killed = true;
+    if (serverExiting) {
+      // Leave the process running for the next server.
+      this.socket.destroy();
+      return true;
+    }
+    this.sendControl({ t: 'kill', signal });
+    return true;
+  }
+
+  private writeInput(text: string): void {
+    this.stdinPartial += text;
+    let newline = this.stdinPartial.indexOf('\n');
+    while (newline >= 0) {
+      const line = this.stdinPartial.slice(0, newline);
+      this.stdinPartial = this.stdinPartial.slice(newline + 1);
+      if (!this.socket.destroyed) {
+        this.socket.write(`>${line}\n`);
+      }
+      newline = this.stdinPartial.indexOf('\n');
+    }
+  }
+
+  private sendControl(message: AnyRecord): void {
+    if (!this.socket.destroyed) {
+      this.socket.write(`#${JSON.stringify(message)}\n`);
+    }
+  }
+
+  private readFrames(chunk: string): void {
+    this.received += chunk;
+    let newline = this.received.indexOf('\n');
+    while (newline >= 0) {
+      const line = this.received.slice(0, newline);
+      this.received = this.received.slice(newline + 1);
+      this.readFrame(line);
+      newline = this.received.indexOf('\n');
+    }
+    this.scheduleAck();
+  }
+
+  private readFrame(line: string): void {
+    if (line.startsWith('#')) {
+      let message: AnyRecord;
+      try {
+        message = JSON.parse(line.slice(1)) as AnyRecord;
+      } catch {
+        return;
+      }
+      this.readControl(message);
+      return;
+    }
+    const space = line.indexOf(' ');
+    const seq = Number(line.slice(0, space));
+    if (space <= 0 || !Number.isInteger(seq)) {
+      return;
+    }
+    // A line this connection already passed on (the holder replays from its last ack).
+    if (seq <= this.lastSeq) {
+      return;
+    }
+    this.lastSeq = seq;
+    this.stdout.write(`${line.slice(space + 1)}\n`);
+  }
+
+  private readControl(message: AnyRecord): void {
+    switch (message.t) {
+      case 'hello':
+        this.pid = typeof message.pid === 'number' ? message.pid : null;
+        if (typeof message.lost === 'number' && message.lost > 0) {
+          console.warn(`[Claude holder] ${this.id}: ${message.lost} line(s) of output were dropped before this server attached`);
+        }
+        return;
+      case 'stderr':
+        if (typeof message.d === 'string') {
+          this.hooks.onStderr?.(message.d);
+        }
+        return;
+      case 'exit':
+        this.finish(
+          typeof message.code === 'number' ? message.code : null,
+          typeof message.signal === 'string' ? message.signal as NodeJS.Signals : null,
+        );
+        return;
+      case 'error':
+        this.emit('error', Object.assign(new Error(String(message.message ?? 'Process holder error')), {
+          code: typeof message.code === 'string' ? message.code : undefined,
+        }));
+        return;
+      default:
+    }
+  }
+
+  private scheduleAck(): void {
+    if (this.ackScheduled || this.lastSeq === 0) {
+      return;
+    }
+    this.ackScheduled = true;
+    setImmediate(() => {
+      this.ackScheduled = false;
+      this.sendControl({ t: 'ack', n: this.lastSeq });
+    });
+  }
+
+  private finish(code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.exited) {
+      return;
+    }
+    this.exited = true;
+    this.exitCode = code ?? (signal ? null : 0);
+    this.signalCode = signal;
+    if (this.lastSeq > 0) {
+      this.sendControl({ t: 'ack', n: this.lastSeq });
+    }
+    this.stdout.end();
+    this.socket.end();
+    this.emit('exit', code, signal);
+  }
+}
+
+/**
+ * Starts a Claude Code process in the holder, or attaches to one it already
+ * holds. Used by the Claude runtime as the SDK's `spawnClaudeCodeProcess`.
+ */
+export function createHeldClaudeProcess(
+  socketPath: string,
+  request: HeldProcessRequest,
+  hooks: HeldProcessHooks = {},
+): HeldClaudeProcess {
+  return new HeldClaudeProcess(socketPath, request, hooks);
+}

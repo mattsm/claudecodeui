@@ -5,6 +5,7 @@ import { sessionsService } from '@/modules/providers/services/sessions.service.j
 import type { IProvider } from '@/shared/interfaces.js';
 import type {
   AnyRecord,
+  HeldChatSession,
   LLMProvider,
   ProviderPermissionDecision,
   ProviderRunFunction,
@@ -120,6 +121,26 @@ export function createProviderRuntimeService(
       // A runtime that ends its process with the turn holds nothing to deliver to.
       const { runtime } = dependencies.resolveProvider(providerName);
       return Boolean(await runtime.deliverToHeldSession?.(sessionId, command, options));
+    },
+
+    async listHeldSessions(): Promise<HeldChatSession[]> {
+      const lists = await Promise.all(dependencies.listProviders().map(async (provider) => {
+        try {
+          return await provider.runtime.listHeldSessions?.() ?? [];
+        } catch (error) {
+          console.warn(`[Runtime] Could not list held ${provider.id} processes:`, errorMessage(error));
+          return [];
+        }
+      }));
+      return lists.flat();
+    },
+
+    adopt(session: HeldChatSession, writer: ProviderRuntimeWriter): Promise<unknown> {
+      const provider = dependencies.resolveProvider(session.provider);
+      if (!provider.runtime.adopt) {
+        return Promise.reject(new Error(`Provider "${session.provider}" cannot take over a held process.`));
+      }
+      return provider.runtime.adopt(session, writer, createRuntimeContext(provider));
     },
 
     hasBackgroundWork(sessionId: string): boolean {

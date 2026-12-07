@@ -22,6 +22,7 @@ import {
 import type {
   AnyRecord,
   AuthenticatedWebSocketRequest,
+  HeldChatSession,
   LLMProvider,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
@@ -95,6 +96,10 @@ export type ProviderRuntimeGateway = SideQuestionRuntime & {
   hasBackgroundWork(sessionId: string): boolean;
   /** Whether a provider runtime holds a live process for the session, with or without a chat run. */
   hasLiveSession(sessionId: string): boolean;
+  /** Chats whose process outlived the previous server in the process holder. */
+  listHeldSessions?(): Promise<HeldChatSession[]>;
+  /** Takes over one held chat, streaming through `writer`; resolves when its process ends. */
+  adopt?(session: HeldChatSession, writer: ProviderRuntimeWriter): Promise<unknown>;
   resolveToolApproval(requestId: string, payload: ProviderPermissionDecision): void;
   getPendingApprovalsForSession(sessionId: string): unknown[];
 };
@@ -1058,6 +1063,61 @@ export async function deliverQueuedTurnToHeldSession(
   }
   console.log('[Chat] Queued turn delivered to the held process', { sessionId: input.sessionId, provider });
   return true;
+}
+
+/**
+ * Takes over the chats whose provider process outlived the previous server
+ * (the process holder, CLOUDCLI_HOLDER_SOCKET). Each gets a registered run, so
+ * a tab that reconnects subscribes to it and sees the turn go on, and Stop,
+ * steering and queued messages find it as they would a run started here.
+ *
+ * Called once at startup, before scheduled messages are sent. Resolves with
+ * the number of chats taken over.
+ */
+export async function adoptHeldChatRuns(dependencies: ChatWebSocketDependencies): Promise<number> {
+  const { runtime } = dependencies;
+  if (!runtime.listHeldSessions || !runtime.adopt) {
+    return 0;
+  }
+  const adopt = runtime.adopt.bind(runtime);
+  let adopted = 0;
+  for (const held of await runtime.listHeldSessions()) {
+    // A process for a chat this server does not know (another database) is
+    // left alone; the holder ends it once nobody has attached for a while.
+    if (!sessionsDb.getSessionById(held.appSessionId)) {
+      console.warn('[Chat] Held process for an unknown session left alone', { sessionId: held.appSessionId });
+      continue;
+    }
+    const run = chatRunRegistry.adoptRun({
+      appSessionId: held.appSessionId,
+      provider: held.provider,
+      providerSessionId: held.providerSessionId,
+      userId: held.userId,
+      running: held.turnActive,
+    });
+    if (!run) {
+      continue;
+    }
+    adopted += 1;
+    console.log('[Chat] Took over a held chat process', {
+      sessionId: held.appSessionId,
+      provider: held.provider,
+      turnActive: held.turnActive,
+    });
+    void (async () => {
+      try {
+        await adopt(held, run.writer);
+      } catch (error) {
+        console.error('[Chat] Taking over a held chat process failed', {
+          sessionId: held.appSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
+      }
+    })();
+  }
+  return adopted;
 }
 
 export function handleChatConnection(

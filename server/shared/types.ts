@@ -868,6 +868,43 @@ export type ProviderRuntimeContext = {
   };
 };
 
+// ---------------------------
+//----------------- PROCESS HOLDER TYPES ------------
+/**
+ * One process the process holder (scripts/holder/cloudcli-holder.mjs) reports
+ * in its `list` answer. `meta` is whatever the server that started the
+ * process last stored there; `exited` is set when the process has ended but
+ * no server has collected its exit yet. Read by the Claude runtime at startup.
+ */
+export type HeldProcessSummary = {
+  id: string;
+  pid: number | null;
+  meta: AnyRecord;
+  startedAt: number;
+  nextSeq: number;
+  buffered: number;
+  lost: number;
+  attached: boolean;
+  stdinEnded: boolean;
+  exited: { code: number | null; signal: string | null } | null;
+};
+
+/**
+ * A chat whose provider process outlived the previous server and can be taken
+ * over. The chat gateway registers a run for it and hands it back to the
+ * provider runtime's `adopt`; `turnActive` says whether the chat was in a
+ * turn (shown as processing) or only holding background work.
+ */
+export type HeldChatSession = {
+  provider: LLMProvider;
+  appSessionId: string;
+  providerSessionId: string | null;
+  userId: string | number | null;
+  turnActive: boolean;
+  process: HeldProcessSummary;
+};
+
+// ---------------------------
 export type ProviderRunFunction = (
   command: string,
   options: AnyRecord,

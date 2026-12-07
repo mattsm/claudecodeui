@@ -18,7 +18,7 @@ import os from 'os';
 import path from 'path';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { ElicitationRequest, ElicitationResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { ElicitationRequest, ElicitationResult, SDKUserMessage, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 
 import {
   appendFilesInputTag,
@@ -30,6 +30,12 @@ import {
   CLAUDE_ULTRACODE_EFFORT
 } from '@/modules/providers/list/claude/claude-models.provider.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
+import {
+  createHeldClaudeProcess,
+  listHeldProcesses,
+  readHolderSocketPath,
+  type HeldClaudeProcess,
+} from '@/modules/providers/list/claude/claude-process-holder.provider.js';
 import { askClaudeSideQuestion } from '@/modules/providers/list/claude/claude-side-question.provider.js';
 import {
   createNotificationEvent,
@@ -47,6 +53,8 @@ import { createCompleteMessage, createNormalizedMessage, errorMessage } from '@/
 import type {
   AnyRecord,
   BackgroundTaskSummary,
+  HeldChatSession,
+  HeldProcessSummary,
   ProviderModelsDefinition,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
@@ -1500,6 +1508,32 @@ export function createBackgroundWorkTracker() {
       agentCalls.delete(sessionKey);
     },
 
+    /**
+     * Puts back the tasks a session had outstanding under the server that
+     * started its process. The events that announced them went to that server.
+     */
+    restore(sessionKey: string, tasks: BackgroundTaskSummary[]) {
+      this.clear(sessionKey);
+      if (tasks.length === 0) {
+        return;
+      }
+      const restored = new Map<string, BackgroundTaskSummary>();
+      const ids = new Set<string>();
+      for (const task of tasks) {
+        if (typeof task?.taskId !== 'string' || typeof task.toolUseId !== 'string') {
+          continue;
+        }
+        restored.set(task.taskId, { ...task });
+        if (!task.nested) {
+          ids.add(task.toolUseId);
+        }
+      }
+      if (restored.size > 0) {
+        sessions.set(sessionKey, restored);
+        ownToolUseIds.set(sessionKey, ids);
+      }
+    },
+
     list() {
       return Array.from(sessions, ([sessionId, tasks]) => ({
         sessionId,
@@ -1657,6 +1691,39 @@ async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null>
   }
 }
 
+// Held processes this server is talking to, by holder id, so startup adoption
+// never takes over a process a run here already has.
+const ownedHeldProcessIds = new Set<string>();
+
+// What a run needs again when a later server takes its held process over.
+const HELD_RUN_OPTION_KEYS = [
+  'cwd', 'projectPath', 'effort', 'permissionMode', 'toolsSettings', 'sessionSummary', 'enforcePermissionMode',
+] as const;
+
+function pickHeldRunOptions(options: AnyRecord, model: unknown): AnyRecord {
+  const picked: AnyRecord = {};
+  for (const key of HELD_RUN_OPTION_KEYS) {
+    if (options[key] !== undefined) {
+      picked[key] = options[key];
+    }
+  }
+  if (typeof model === 'string' && model) {
+    picked.model = model;
+  }
+  return picked;
+}
+
+function readAdoptedProcess(value: unknown): (HeldProcessSummary & { meta: AnyRecord }) | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const candidate = value as HeldProcessSummary;
+  if (typeof candidate.id !== 'string' || !candidate.id) {
+    return null;
+  }
+  return { ...candidate, meta: candidate.meta && typeof candidate.meta === 'object' ? candidate.meta : {} };
+}
+
 /**
  * Executes a Claude query using the SDK
  * @param {string} command - User prompt/command
@@ -1773,9 +1840,43 @@ async function queryClaudeSDK(
   let mainThreadModel: string | null = null;
   let lastSentTokenBudget: TokenBudget | null = null;
 
+  // A process an earlier server started and the holder kept running. This run
+  // takes it over instead of starting a turn: no prompt is sent, and the turn
+  // and task state come from what the earlier server stored on the holder.
+  const adopting = readAdoptedProcess(options.adoptHeldProcess);
+  // The holder-backed process, when the CLI runs in the holder.
+  const held: { process: HeldClaudeProcess | null; lastState: string } = { process: null, lastState: '' };
+  if (adopting) {
+    turnCompleteSent = adopting.meta.turnActive !== true;
+    sessionCreatedSent = true;
+    if (typeof adopting.meta.providerSessionId === 'string' && adopting.meta.providerSessionId) {
+      capturedSessionId = adopting.meta.providerSessionId;
+    }
+  }
+
+  // Stores what the next server needs to take this process over. Sent only
+  // when it changed.
+  const publishHeldState = () => {
+    if (!held.process) {
+      return;
+    }
+    const key = sessionKey();
+    const state = {
+      providerSessionId: capturedSessionId || null,
+      turnActive: !turnCompleteSent,
+      heldSince: heldForBackgroundWork ? holdStartedAt : null,
+      tasks: key ? backgroundWork.outstanding(key) : [],
+    };
+    const serialized = JSON.stringify(state);
+    if (serialized !== held.lastState) {
+      held.lastState = serialized;
+      held.process.updateMeta(state);
+    }
+  };
+
   // A new turn supersedes any earlier one still holding this session's process
   // open, so held runs cannot stack up across a conversation.
-  if (sessionKey()) {
+  if (sessionKey() && !adopting) {
     releaseHeldSession(sessionKey()!);
   }
 
@@ -1878,6 +1979,8 @@ async function queryClaudeSDK(
       providerSessionId: providerSessionId || null,
       // A run either resumes a known provider session or creates a new one.
       resumed: Boolean(providerSessionId),
+      // Took over a process the holder kept through a server restart.
+      adopted: Boolean(adopting),
       userId: ws?.userId || null,
       model: resolvedSdkOptions?.model || null,
       permissionMode: resolvedSdkOptions?.permissionMode || null
@@ -1939,6 +2042,22 @@ async function queryClaudeSDK(
       sdkOptions.mcpServers = mcpServers;
     }
 
+    // With the holder on, the CLI is started by it, so it outlives this server.
+    // A holder that does not answer leaves the run on an ordinary child process.
+    const holderSocket = readHolderSocketPath();
+    if (adopting && !holderSocket) {
+      throw new Error('CLOUDCLI_HOLDER_SOCKET is not set; cannot take over a held Claude process.');
+    }
+    let spawnThroughHolder = Boolean(adopting);
+    if (!adopting && holderSocket && sessionKey()) {
+      try {
+        await listHeldProcesses(holderSocket);
+        spawnThroughHolder = true;
+      } catch (error) {
+        console.warn('[Claude SDK] Process holder unavailable; starting the CLI as a child of this server:', errorMessage(error));
+      }
+    }
+
     // Makes the CLI echo each message it reads from stdin, at the moment it
     // reads it. For a steered message that echo is the only word on when — and
     // whether — Claude actually took it in; the run loop below drops every
@@ -1948,7 +2067,7 @@ async function queryClaudeSDK(
     // Every turn uses streaming input so stdin stays open past the turn's
     // `result`. The message list is reusable, but each query attempt needs its
     // own stream because an async generator cannot be replayed once consumed.
-    const promptMessages = await buildPromptMessages(command, options.images, options.files, options.cwd);
+    const promptMessages = adopting ? [] : await buildPromptMessages(command, options.images, options.files, options.cwd);
 
     // Forward the CLI child's stderr into the service log; see the limits
     // documented at CLI_STDERR_MAX_LINE_CHARS above.
@@ -1993,6 +2112,38 @@ async function queryClaudeSDK(
       ),
     );
     sdkOptions.stderr = (data: unknown) => stderrChunker?.push(data);
+
+    if (spawnThroughHolder && holderSocket) {
+      const processId = adopting?.id ?? crypto.randomUUID();
+      sdkOptions.spawnClaudeCodeProcess = (spawnOptions: SpawnOptions) => {
+        held.process = createHeldClaudeProcess(
+          holderSocket,
+          adopting
+            ? { op: 'attach', id: processId }
+            : {
+              op: 'spawn',
+              id: processId,
+              spawn: spawnOptions,
+              meta: {
+                provider: 'claude',
+                appSessionId: sessionKey(),
+                userId: ws?.userId ?? null,
+                runId,
+                options: pickHeldRunOptions(options, sdkOptions.model),
+                providerSessionId: capturedSessionId || null,
+                turnActive: true,
+                heldSince: null,
+                tasks: [],
+              },
+            },
+          // The SDK reads stderr only from a process it spawned itself.
+          { onStderr: (data) => stderrChunker?.push(data) },
+        );
+        ownedHeldProcessIds.add(processId);
+        held.lastState = '';
+        return held.process;
+      };
+    }
 
     sdkOptions.hooks = {
       Notification: [{
@@ -2197,6 +2348,16 @@ async function queryClaudeSDK(
       addSession(sessionKey()!, queryInstance, ws, releasePromptStream, steerIntoTurn);
     }
 
+    if (adopting && sessionKey()) {
+      backgroundWork.restore(sessionKey()!, Array.isArray(adopting.meta.tasks) ? adopting.meta.tasks : []);
+      if (turnCompleteSent) {
+        // The turn had ended; the process was held for its background work.
+        heldForBackgroundWork = true;
+        holdStartedAt = typeof adopting.meta.heldSince === 'number' ? adopting.meta.heldSince : Date.now();
+        scheduleRelease();
+      }
+    }
+
     // Settles a turn whose `result` has arrived: tells the client the turn is
     // over, then holds the process for background work or lets it go.
     const settleTurnResult = () => {
@@ -2276,6 +2437,7 @@ async function queryClaudeSDK(
         heldForBackgroundWork = false;
         maybeReleasePromptStream();
       }
+      publishHeldState();
     };
 
     // A turn that ended with steered messages still unread waits for the
@@ -2492,6 +2654,7 @@ async function queryClaudeSDK(
         // Background activity after the turn — push the countdown back out.
         scheduleRelease();
       }
+      publishHeldState();
     }
 
     // Clean up session on completion — only while this run still owns the map
@@ -2639,6 +2802,9 @@ async function queryClaudeSDK(
 
     if (queryInstance) {
       finishedInstances.add(queryInstance);
+    }
+    if (held.process) {
+      ownedHeldProcessIds.delete(held.process.id);
     }
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
     // process (and its MCP servers) alive until the server exits.
@@ -3039,6 +3205,62 @@ async function askSideQuestion(
   });
 }
 
+/**
+ * Chats whose Claude process an earlier server left running in the holder,
+ * ready for `adoptHeldClaudeSession`. Empty when the holder is off. Skips a
+ * process this server already talks to, and one whose input was closed: that
+ * one was let go and is only winding down.
+ */
+async function listHeldClaudeSessions(): Promise<HeldChatSession[]> {
+  const socketPath = readHolderSocketPath();
+  if (!socketPath) {
+    return [];
+  }
+  const { processes } = await listHeldProcesses(socketPath);
+  const sessions: HeldChatSession[] = [];
+  for (const entry of processes) {
+    const meta = entry.meta ?? {};
+    if (meta.provider !== 'claude' || typeof meta.appSessionId !== 'string' || !meta.appSessionId) {
+      continue;
+    }
+    if (ownedHeldProcessIds.has(entry.id) || entry.stdinEnded) {
+      continue;
+    }
+    // Ended with nothing left to show: there is no turn to finish.
+    if (entry.exited && meta.turnActive !== true && entry.buffered === 0) {
+      continue;
+    }
+    sessions.push({
+      provider: 'claude',
+      appSessionId: meta.appSessionId,
+      providerSessionId: typeof meta.providerSessionId === 'string' ? meta.providerSessionId : null,
+      userId: typeof meta.userId === 'string' || typeof meta.userId === 'number' ? meta.userId : null,
+      turnActive: meta.turnActive === true,
+      process: entry,
+    });
+  }
+  return sessions;
+}
+
+/**
+ * Takes over a held process: attaches to it in the holder and runs it like
+ * the run that started it, through `writer`. Resolves when the process ends.
+ */
+function adoptHeldClaudeSession(
+  session: HeldChatSession,
+  writer: ClaudeRuntimeWriter,
+  context: ProviderRuntimeContext,
+): Promise<void> {
+  const runOptions = session.process.meta?.options && typeof session.process.meta.options === 'object'
+    ? session.process.meta.options as AnyRecord
+    : {};
+  return queryClaudeSDK('', {
+    ...runOptions,
+    sessionId: session.appSessionId,
+    adoptHeldProcess: session.process,
+  }, writer, context);
+}
+
 export const claudeRuntime = {
   run: queryClaudeSDK,
   abort: abortClaudeSDKSession,
@@ -3052,6 +3274,8 @@ export const claudeRuntime = {
   askSideQuestion,
   steer: steerClaudeSDKSession,
   deliverToHeldSession: deliverToHeldClaudeSDKSession,
+  listHeldSessions: listHeldClaudeSessions,
+  adopt: adoptHeldClaudeSession,
 };
 
 // Export public API
@@ -3065,6 +3289,8 @@ export {
   abortClaudeSDKSession,
   steerClaudeSDKSession,
   deliverToHeldClaudeSDKSession,
+  listHeldClaudeSessions,
+  adoptHeldClaudeSession,
   listClaudeSDKBackgroundWork,
   stopClaudeSDKTask,
   isClaudeSDKSessionActive,

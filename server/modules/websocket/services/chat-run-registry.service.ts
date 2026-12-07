@@ -205,6 +205,42 @@ function recordProviderSessionId(run: ChatRun, providerSessionId: string): void 
   }
 }
 
+function registerRun(input: {
+  appSessionId: string;
+  provider: LLMProvider;
+  providerSessionId: string | null;
+  connection: RealtimeClientConnection | null;
+  userId: string | number | null;
+  status: ChatRunStatus;
+  firstSeq: number;
+}): ChatRun {
+  const run: ChatRun = {
+    appSessionId: input.appSessionId,
+    provider: input.provider,
+    providerSessionId: input.providerSessionId,
+    status: input.status,
+    lastSeq: input.firstSeq,
+    events: [],
+    writer: null as unknown as ChatSessionWriter,
+    startedAt: Date.now(),
+    completedAt: null,
+  };
+
+  run.writer = new ChatSessionWriter({
+    connection: input.connection,
+    userId: input.userId,
+    provider: input.provider,
+    providerSessionId: input.providerSessionId,
+    onProviderSessionId: (providerSessionId) => {
+      recordProviderSessionId(run, providerSessionId);
+    },
+    decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+  });
+
+  runs.set(input.appSessionId, run);
+  return run;
+}
+
 /**
  * Registry of live provider runs keyed by the stable app session id.
  *
@@ -241,30 +277,38 @@ export const chatRunRegistry = {
       return null;
     }
 
-    const run: ChatRun = {
-      appSessionId: input.appSessionId,
-      provider: input.provider,
-      providerSessionId: input.providerSessionId,
-      status: 'running',
-      lastSeq: 0,
-      events: [],
-      writer: null as unknown as ChatSessionWriter,
-      startedAt: Date.now(),
-      completedAt: null,
-    };
+    return registerRun({ ...input, status: 'running', firstSeq: 0 });
+  },
 
-    run.writer = new ChatSessionWriter({
-      connection: input.connection,
-      userId: input.userId,
-      provider: input.provider,
-      providerSessionId: input.providerSessionId,
-      onProviderSessionId: (providerSessionId) => {
-        recordProviderSessionId(run, providerSessionId);
-      },
-      decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+  /**
+   * Registers a run for a chat whose provider process outlived the previous
+   * server and is being taken over. `running` is whether its turn was still
+   * going; a run whose turn had ended only carries its background work.
+   *
+   * Its `seq` numbers start at the current time: a tab that was open before
+   * the restart subscribes with the last `seq` the old server sent, and every
+   * event of this run must count as newer than that.
+   */
+  adoptRun(input: {
+    appSessionId: string;
+    provider: LLMProvider;
+    providerSessionId: string | null;
+    userId: string | number | null;
+    running: boolean;
+  }): ChatRun | null {
+    if (runs.get(input.appSessionId)?.status === 'running') {
+      return null;
+    }
+    const run = registerRun({
+      ...input,
+      connection: null,
+      status: input.running ? 'running' : 'completed',
+      firstSeq: Date.now(),
     });
-
-    runs.set(input.appSessionId, run);
+    if (!input.running) {
+      run.completedAt = Date.now();
+      evictRunLater(run);
+    }
     return run;
   },
 
