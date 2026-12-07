@@ -2424,6 +2424,12 @@ async function queryClaudeSDK(
     }
 
     if (adopting && sessionKey()) {
+      // The run started when its process did: the history reader shows an
+      // agent launched before this time as one that can no longer report.
+      const entry = getSession(sessionKey()!);
+      if (entry && typeof adopting.startedAt === 'number' && adopting.startedAt > 0) {
+        entry.startTime = adopting.startedAt;
+      }
       backgroundWork.restore(sessionKey()!, Array.isArray(adopting.meta.tasks) ? adopting.meta.tasks : []);
       if (turnCompleteSent) {
         // The turn had ended; the process was held for its background work.

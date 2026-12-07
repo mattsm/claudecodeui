@@ -15,6 +15,7 @@ import {
   abortClaudeSDKSession,
   adoptHeldClaudeSession,
   deliverToHeldClaudeSDKSession,
+  getClaudeSDKSessionStartTime,
   listClaudeSDKBackgroundWork,
   listHeldClaudeSessions,
   queryClaudeSDK,
@@ -248,6 +249,9 @@ test('a turn whose server died goes on under the server that takes its process o
     await waitFor(() => sentText(secondWriter.sent, 'gap text'));
     await waitFor(() => secondWriter.sent.some((message) => message.kind === 'complete'));
     assert.equal(second.options()?.permissionMode, 'acceptEdits');
+    // The run counts from the process's start, so the agent launched before
+    // the restart is not drawn as one that can no longer report.
+    assert.equal(getClaudeSDKSessionStartTime(SESSION_ID), held[0].process.startedAt);
     // The agent the first server saw start is still tracked.
     const work = listClaudeSDKBackgroundWork().find((entry) => entry.sessionId === SESSION_ID);
     assert.deepEqual(work?.tasks.map((task) => task.taskId), ['t1']);
