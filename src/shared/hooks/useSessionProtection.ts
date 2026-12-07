@@ -15,7 +15,7 @@ const LOCAL_ACTIVITY_GRACE_MS = 10_000;
  */
 const backgroundTasksKey = (tasks: readonly BackgroundTaskSummary[] | undefined): string =>
   (tasks ?? [])
-    .map((task) => [task.taskId, task.toolUseId, task.taskType, task.description, task.workflowName ?? '', task.startedAt, task.nested ? 1 : 0].join('\u0001'))
+    .map((task) => [task.taskId, task.toolUseId, task.taskType, task.description, task.workflowName ?? '', task.startedAt, task.nested ? 1 : 0, task.model ?? '', task.agentType ?? ''].join('\u0001'))
     .join('\u0000');
 
 const sessionActivitiesMatch = (left: SessionActivity, right: SessionActivity): boolean =>
@@ -23,6 +23,7 @@ const sessionActivitiesMatch = (left: SessionActivity, right: SessionActivity): 
   && left.canInterrupt === right.canInterrupt
   && left.startedAt === right.startedAt
   && Boolean(left.background) === Boolean(right.background)
+  && (left.model ?? '') === (right.model ?? '')
   && backgroundTasksKey(left.tasks) === backgroundTasksKey(right.tasks);
 
 const sessionActivityMapsMatch = (
@@ -82,6 +83,7 @@ export function useSessionProtection() {
         // The tasks keep running under the new turn; they are reported again
         // when it ends.
         ...(existing?.tasks ? { tasks: existing.tasks } : {}),
+        ...(existing?.model ? { model: existing.model } : {}),
       };
 
       if (
@@ -137,12 +139,22 @@ export function useSessionProtection() {
         return updated;
       }
 
+      // Tasks read from the transcript do not say which model an agent asked
+      // for; the server's poll does, so keep what it reported for the same task.
+      const known = new Map((existing?.tasks ?? []).map((task) => [task.taskId, task]));
+      const merged = tasks.map((task) => {
+        const previous = known.get(task.taskId);
+        return previous && (previous.model || previous.agentType) && !task.model && !task.agentType
+          ? { ...task, ...(previous.model ? { model: previous.model } : {}), ...(previous.agentType ? { agentType: previous.agentType } : {}) }
+          : task;
+      });
       const next: SessionActivity = {
         statusText: null,
         canInterrupt: false,
         startedAt: Math.min(...tasks.map((task) => task.startedAt)),
         background: true,
-        tasks,
+        tasks: merged,
+        ...(existing?.model ? { model: existing.model } : {}),
       };
       if (existing && sessionActivitiesMatch(existing, next)) {
         return prev;
