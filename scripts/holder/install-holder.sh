@@ -1,0 +1,77 @@
+#!/bin/bash
+# Installs the CloudCLI process holder as a systemd user service.
+#
+#   install-holder.sh NODE [--start]
+#
+# NODE is the node binary the holder runs on. The holder script is copied to
+# ~/.local/share/cloudcli/holder/ under a name with its version, so a release
+# switch never changes the file a running holder was started from. The unit
+# runs outside cloudcli.service, so restarting CloudCLI leaves the held chats
+# running. Restarting the holder itself ends every held chat; this script
+# only restarts it when --start is given and nothing is held.
+set -euo pipefail
+
+node="${1:-}"
+[[ -x "$node" ]] || { echo "Usage: install-holder.sh NODE [--start]" >&2; exit 2; }
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+version="$(sed -n "s/^const HOLDER_VERSION = '\(.*\)';$/\1/p" "$here/cloudcli-holder.mjs")"
+[[ -n "$version" ]] || { echo 'Cannot read HOLDER_VERSION' >&2; exit 1; }
+
+dest="$HOME/.local/share/cloudcli/holder"
+script="$dest/cloudcli-holder-$version.mjs"
+unit="$HOME/.config/systemd/user/cloudcli-holder.service"
+socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cloudcli-holder/holder.sock"
+
+mkdir -p "$dest" "$(dirname "$unit")"
+if [[ -f "$script" ]] && ! cmp -s "$here/cloudcli-holder.mjs" "$script"; then
+  echo "$script exists with other contents; bump HOLDER_VERSION." >&2
+  exit 1
+fi
+install -m 0644 "$here/cloudcli-holder.mjs" "$script"
+
+cat > "$unit.new" <<EOF
+[Unit]
+Description=CloudCLI process holder (Claude chats that outlive a CloudCLI restart)
+Before=cloudcli.service
+
+[Service]
+Type=simple
+ExecStart=$node $script $socket
+Restart=on-failure
+RestartSec=3
+# One CLI killed for memory must not stop the others.
+OOMPolicy=continue
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+
+changed=1
+if [[ -f "$unit" ]] && cmp -s "$unit" "$unit.new"; then changed=0; fi
+mv "$unit.new" "$unit"
+systemctl --user daemon-reload
+systemctl --user enable cloudcli-holder.service >/dev/null
+
+if [[ "${2:-}" == --start ]]; then
+  if systemctl --user is-active --quiet cloudcli-holder.service; then
+    if (( changed )); then
+      held="$("$node" -e '
+        const s = require("net").connect(process.argv[1]); let b = "";
+        s.on("connect", () => s.write(JSON.stringify({ op: "list", v: 1 }) + "\n"));
+        s.on("data", (d) => { b += d; if (b.includes("\n")) { console.log(JSON.parse(b.slice(1)).processes.filter((p) => !p.exited).length); s.destroy(); } });
+        s.on("error", () => console.log(0));' "$socket")"
+      if [[ "$held" != 0 ]]; then
+        echo "The holder has $held chat process(es); not restarting it. Restart it when CloudCLI is idle." >&2
+        exit 1
+      fi
+      systemctl --user restart cloudcli-holder.service
+    fi
+  else
+    systemctl --user start cloudcli-holder.service
+  fi
+fi
+
+echo "Holder $version installed: $script"
+echo "To turn the takeover on, add to ~/.config/cloudcli/cloudcli.env and restart CloudCLI:"
+echo "  CLOUDCLI_HOLDER_SOCKET=$socket"
