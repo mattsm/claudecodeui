@@ -147,15 +147,84 @@ export function nearestEntryIndex(entries: Pick<ChatTimelineEntry, 'position'>[]
 }
 
 /**
- * One mark per pixel bucket, so a chat with thousands of messages draws a few
- * hundred elements. Each mark keeps the newest entry of its bucket.
+ * The part of the conversation the rail shows: from `start`, one `1 / zoom`
+ * of it. Zoom 1 is the whole conversation.
  */
-export function bucketMarks(entries: ChatTimelineEntry[], trackHeight: number, bucketPx = 3): { top: number; entry: ChatTimelineEntry }[] {
+export type TimelineView = { start: number; zoom: number };
+
+/** The whole conversation on the rail. */
+export const FIT_TIMELINE_VIEW: TimelineView = { start: 0, zoom: 1 };
+
+/** Past this, a chat of tens of thousands of messages still has room between marks. */
+export const MAX_TIMELINE_ZOOM = 64;
+
+/** Keeps a view's zoom within bounds and its window inside the conversation. */
+export function clampTimelineView({ start, zoom }: TimelineView): TimelineView {
+  const nextZoom = Math.min(Math.max(Number.isFinite(zoom) ? zoom : 1, 1), MAX_TIMELINE_ZOOM);
+  const maxStart = 1 - 1 / nextZoom;
+  return { zoom: nextZoom, start: Math.min(Math.max(Number.isFinite(start) ? start : 0, 0), maxStart) };
+}
+
+/** Where a timeline position falls on the rail, 0 at its top and 1 at its bottom; outside 0..1 is off the rail. */
+export function railFraction(view: TimelineView, position: number): number {
+  return (position - view.start) * view.zoom;
+}
+
+/** The timeline position at a point of the rail, 0 at its top and 1 at its bottom. */
+export function positionAtRailFraction(view: TimelineView, fraction: number): number {
+  return view.start + fraction / view.zoom;
+}
+
+/** Zooms so the position at `fraction` of the rail stays under the pointer. */
+export function zoomTimelineView(view: TimelineView, nextZoom: number, fraction: number): TimelineView {
+  const anchor = positionAtRailFraction(view, fraction);
+  const zoom = Math.min(Math.max(nextZoom, 1), MAX_TIMELINE_ZOOM);
+  return clampTimelineView({ zoom, start: anchor - fraction / zoom });
+}
+
+/** Moves a zoomed view by `railFractions` rail heights; positive is toward the newest messages. */
+export function panTimelineView(view: TimelineView, railFractions: number): TimelineView {
+  return clampTimelineView({ zoom: view.zoom, start: view.start + railFractions / view.zoom });
+}
+
+/** A zoomed view that shows the band, unchanged when it already does. */
+export function viewShowingBand(view: TimelineView, band: { top: number; bottom: number }): TimelineView {
+  const end = view.start + 1 / view.zoom;
+  if (view.zoom <= 1 || (band.top >= view.start && band.bottom <= end)) return view;
+  return clampTimelineView({ zoom: view.zoom, start: (band.top + band.bottom) / 2 - 0.5 / view.zoom });
+}
+
+/**
+ * One mark per pixel bucket of the rail, for the entries inside the view, so a
+ * chat with thousands of messages draws a few hundred elements. Each mark
+ * keeps the newest entry of its bucket.
+ */
+export function bucketMarks(
+  entries: ChatTimelineEntry[],
+  trackHeight: number,
+  view: TimelineView = FIT_TIMELINE_VIEW,
+  bucketPx = 3,
+): { top: number; entry: ChatTimelineEntry }[] {
   const marks = new Map<number, { top: number; entry: ChatTimelineEntry }>();
   if (trackHeight <= 0) return [];
   for (const entry of entries) {
-    const top = entry.position * trackHeight;
+    const fraction = railFraction(view, entry.position);
+    if (fraction < 0 || fraction > 1) continue;
+    const top = fraction * trackHeight;
     marks.set(Math.round(top / bucketPx), { top, entry });
   }
   return [...marks.values()];
+}
+
+/**
+ * The marks that get a label, oldest first: each at least `minGapPx` below the
+ * last labelled one, so labels never overlap.
+ */
+export function labelledMarks<T extends { top: number }>(marks: T[], minGapPx: number): T[] {
+  const labelled: T[] = [];
+  for (const mark of marks) {
+    const previous = labelled[labelled.length - 1];
+    if (!previous || mark.top - previous.top >= minGapPx) labelled.push(mark);
+  }
+  return labelled;
 }

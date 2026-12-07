@@ -359,6 +359,12 @@
     "heading": "Ihre Nachrichten",
     "open": "Ihre Nachrichten anzeigen",
     "close": "Schließen",
-    "empty": "Sie haben noch keine Nachricht gesendet."
+    "empty": "Sie haben noch keine Nachricht gesendet.",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "zoomFit": "Gesamte Unterhaltung anzeigen",
+    "textSmaller": "Kleinere Schrift",
+    "textLarger": "Größere Schrift",
+    "resize": "Zum Ändern der Größe ziehen"
   }
 }

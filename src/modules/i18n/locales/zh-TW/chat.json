@@ -339,6 +339,12 @@
     "heading": "我的訊息",
     "open": "顯示我的訊息",
     "close": "關閉",
-    "empty": "你還沒有傳送訊息。"
+    "empty": "你還沒有傳送訊息。",
+    "zoomIn": "放大",
+    "zoomOut": "縮小",
+    "zoomFit": "顯示整個對話",
+    "textSmaller": "縮小文字",
+    "textLarger": "放大文字",
+    "resize": "拖曳以調整大小"
   }
 }

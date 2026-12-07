@@ -396,6 +396,12 @@
     "heading": "Pesan Anda",
     "open": "Tampilkan pesan Anda",
     "close": "Tutup",
-    "empty": "Anda belum mengirim pesan."
+    "empty": "Anda belum mengirim pesan.",
+    "zoomIn": "Perbesar",
+    "zoomOut": "Perkecil",
+    "zoomFit": "Tampilkan seluruh percakapan",
+    "textSmaller": "Teks lebih kecil",
+    "textLarger": "Teks lebih besar",
+    "resize": "Seret untuk mengubah ukuran"
   }
 }

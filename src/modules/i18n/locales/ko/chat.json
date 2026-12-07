@@ -498,6 +498,12 @@
     "heading": "내 메시지",
     "open": "내 메시지 보기",
     "close": "닫기",
-    "empty": "아직 보낸 메시지가 없습니다."
+    "empty": "아직 보낸 메시지가 없습니다.",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
+    "zoomFit": "전체 대화 보기",
+    "textSmaller": "글자 작게",
+    "textLarger": "글자 크게",
+    "resize": "드래그하여 크기 조절"
   }
 }

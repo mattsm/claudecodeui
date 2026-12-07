@@ -506,6 +506,12 @@
     "heading": "我的消息",
     "open": "显示我的消息",
     "close": "关闭",
-    "empty": "你还没有发送消息。"
+    "empty": "你还没有发送消息。",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "zoomFit": "显示整个对话",
+    "textSmaller": "缩小文字",
+    "textLarger": "放大文字",
+    "resize": "拖动以调整大小"
   }
 }

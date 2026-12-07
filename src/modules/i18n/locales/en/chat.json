@@ -528,6 +528,12 @@
     "heading": "Your messages",
     "open": "Show your messages",
     "close": "Close",
-    "empty": "You have not sent a message yet."
+    "empty": "You have not sent a message yet.",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "zoomFit": "Show the whole conversation",
+    "textSmaller": "Smaller text",
+    "textLarger": "Larger text",
+    "resize": "Drag to resize"
   }
 }

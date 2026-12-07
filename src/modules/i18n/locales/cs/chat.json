@@ -439,6 +439,12 @@
     "heading": "Vaše zprávy",
     "open": "Zobrazit vaše zprávy",
     "close": "Zavřít",
-    "empty": "Zatím jste neposlali žádnou zprávu."
+    "empty": "Zatím jste neposlali žádnou zprávu.",
+    "zoomIn": "Přiblížit",
+    "zoomOut": "Oddálit",
+    "zoomFit": "Zobrazit celou konverzaci",
+    "textSmaller": "Menší text",
+    "textLarger": "Větší text",
+    "resize": "Tažením změníte velikost"
   }
 }
