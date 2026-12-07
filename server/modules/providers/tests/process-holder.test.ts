@@ -6,10 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  createHeldClaudeProcess,
+  createHeldProcess,
   listHeldProcesses,
-  type HeldClaudeProcess,
-} from '@/modules/providers/list/claude/claude-process-holder.provider.js';
+  type HeldProcess,
+} from '@/modules/providers/shared/process-holder/process-holder.client.js';
 
 /**
  * The process holder keeps a Claude Code process running while the server
@@ -100,7 +100,7 @@ async function waitFor(condition: () => boolean | Promise<boolean>, attempts = 2
   assert.fail('condition never became true');
 }
 
-function collectStdout(process: HeldClaudeProcess): string[] {
+function collectStdout(process: HeldProcess): string[] {
   const lines: string[] = [];
   let partial = '';
   process.stdout.setEncoding('utf8');
@@ -117,7 +117,7 @@ function collectStdout(process: HeldClaudeProcess): string[] {
 }
 
 function spawnFake(harness: Harness, id: string, meta: Record<string, unknown> = {}, onStderr?: (data: string) => void) {
-  return createHeldClaudeProcess(harness.socket, {
+  return createHeldProcess(harness.socket, {
     op: 'spawn',
     id,
     spawn: {
@@ -132,7 +132,7 @@ function spawnFake(harness: Harness, id: string, meta: Record<string, unknown> =
 }
 
 /** Drops the connection the way a dying server does: no kill, no stdin end. */
-function dropConnection(held: HeldClaudeProcess): void {
+function dropConnection(held: HeldProcess): void {
   (held as unknown as { socket: { destroy(): void } }).socket.destroy();
 }
 
@@ -176,7 +176,7 @@ test('a new client gets every line the last one did not ack, once and in order',
     const { processes: [summary] } = await listHeldProcesses(harness.socket);
     assert.deepEqual(summary.meta, { turnActive: false, tasks: [{ taskId: 't1' }] });
 
-    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p2' });
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p2' });
     const secondLines = collectStdout(second);
     second.stdin.write('burst 2000\n');
     await waitFor(() => secondLines.length === 2000);
@@ -186,7 +186,7 @@ test('a new client gets every line the last one did not ack, once and in order',
     const { processes: [afterSecond] } = await listHeldProcesses(harness.socket);
     assert.equal(afterSecond.nextSeq, 2004);
 
-    const third = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p2' });
+    const third = createHeldProcess(harness.socket, { op: 'attach', id: 'p2' });
     const thirdLines = collectStdout(third);
     third.stdin.write('after\n');
     await waitFor(() => thirdLines.some((line) => line.includes('"echo":"after"')));
@@ -218,7 +218,7 @@ test('output written while no server is attached is sent to the next one', async
     dropConnection(first);
     await waitFor(async () => ((await listHeldProcesses(harness.socket)).processes[0]?.buffered ?? 0) >= 50);
 
-    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p3' });
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p3' });
     const secondLines = collectStdout(second);
     await waitFor(() => secondLines.length >= 50);
     assert.deepEqual(JSON.parse(secondLines.at(-1)!), { n: 50 });
@@ -239,7 +239,7 @@ test('a process that exits while unattended reports its exit to the next client'
     dropConnection(first);
     await waitFor(async () => Boolean((await listHeldProcesses(harness.socket)).processes[0]?.exited));
 
-    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p4' });
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p4' });
     const lines = collectStdout(second);
     const [code] = await new Promise<[number | null]>((resolve) => second.once('exit', (exitCode) => resolve([exitCode])));
     assert.equal(code, 0);
@@ -278,7 +278,7 @@ test('the holder ends a released process, and an orphan, once nobody is attached
 
 test('attaching to a process the holder does not have fails', async () => {
   await withHolder({}, async (harness) => {
-    const held = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'missing' });
+    const held = createHeldProcess(harness.socket, { op: 'attach', id: 'missing' });
     const error = await new Promise<Error>((resolve) => held.once('error', resolve));
     assert.match(error.message, /no process missing/);
   });
@@ -292,7 +292,7 @@ test('a spawn that throws fails only its own request, and the holder keeps the o
     await waitFor(() => survivorLines.length === 1);
 
     // A NUL byte in an argument makes spawn() throw instead of emitting 'error'.
-    const broken = createHeldClaudeProcess(harness.socket, {
+    const broken = createHeldProcess(harness.socket, {
       op: 'spawn',
       id: 'broken',
       spawn: {
@@ -335,7 +335,7 @@ test('an elicitation nobody answered is handed to the next server, and an answer
     await waitFor(async () => (await listHeldProcesses(harness.socket)).processes[0]?.attached === false);
 
     const [entry] = (await listHeldProcesses(harness.socket)).processes;
-    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p-elicit' }, {
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p-elicit' }, {
       openElicitations: entry.meta.openElicitations as string[],
     });
     const secondLines = collectStdout(second);
@@ -389,7 +389,7 @@ test('an elicitation the CLI cancelled while no server was attached is not hande
     await waitFor(async () => ((await listHeldProcesses(harness.socket)).processes[0]?.buffered ?? 0) >= 1);
 
     const [entry] = (await listHeldProcesses(harness.socket)).processes;
-    const second = createHeldClaudeProcess(harness.socket, { op: 'attach', id: 'p-cancel' }, {
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p-cancel' }, {
       openElicitations: entry.meta.openElicitations as string[],
     });
     const secondLines = collectStdout(second);
@@ -401,6 +401,37 @@ test('an elicitation the CLI cancelled while no server was attached is not hande
       return Array.isArray(after?.meta.openElicitations) && after.meta.openElicitations.length === 0;
     });
     second.stdin.end();
+    await new Promise((resolve) => second.once('exit', resolve));
+  });
+});
+
+test('input is written to stdin and closed, without releasing the process', async () => {
+  await withHolder({ CLOUDCLI_HOLDER_RELEASED_GRACE_MS: '100' }, async (harness) => {
+    const listed = await listHeldProcesses(harness.socket);
+    assert.ok(listed.features.includes('input'));
+
+    const first = createHeldProcess(harness.socket, {
+      op: 'spawn',
+      id: 'p-input',
+      spawn: { command: process.execPath, args: [harness.cli], cwd: harness.dir, env: { PATH: process.env.PATH } },
+      meta: { provider: 'codex' },
+      input: 'stubborn\nemit-later 400 {"late":1}\n',
+    });
+    collectStdout(first);
+    await waitFor(async () => (await listHeldProcesses(harness.socket)).processes[0]?.pid !== null);
+    dropConnection(first);
+
+    // Longer than the released grace: a released process would be gone by now.
+    await new Promise((resolve) => { setTimeout(resolve, 600); });
+    const [entry] = (await listHeldProcesses(harness.socket)).processes;
+    assert.equal(entry.stdinEnded, false);
+    assert.equal(entry.exited, null);
+
+    const second = createHeldProcess(harness.socket, { op: 'attach', id: 'p-input' });
+    const lines = collectStdout(second);
+    await waitFor(() => lines.length === 1);
+    assert.deepEqual(JSON.parse(lines[0]), { late: 1 });
+    second.kill('SIGTERM');
     await new Promise((resolve) => second.once('exit', resolve));
   });
 });

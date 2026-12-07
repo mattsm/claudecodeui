@@ -31,12 +31,13 @@ import {
 } from '@/modules/providers/list/claude/claude-models.provider.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import {
-  createHeldClaudeProcess,
+  createHeldProcess,
   killHeldProcess,
   listHeldProcesses,
+  listHeldProcessesForAdoption,
   readHolderSocketPath,
-  type HeldClaudeProcess,
-} from '@/modules/providers/list/claude/claude-process-holder.provider.js';
+  type HeldProcess,
+} from '@/modules/providers/shared/process-holder/process-holder.client.js';
 import { askClaudeSideQuestion } from '@/modules/providers/list/claude/claude-side-question.provider.js';
 import {
   createNotificationEvent,
@@ -1851,7 +1852,7 @@ async function queryClaudeSDK(
   // and task state come from what the earlier server stored on the holder.
   const adopting = readAdoptedProcess(options.adoptHeldProcess);
   // The holder-backed process, when the CLI runs in the holder.
-  const held: { process: HeldClaudeProcess | null; lastState: string } = { process: null, lastState: '' };
+  const held: { process: HeldProcess | null; lastState: string } = { process: null, lastState: '' };
   if (adopting) {
     // Owned from here, before the awaits below: a turn sent meanwhile must not
     // take this process for one that no server took over.
@@ -2187,7 +2188,7 @@ async function queryClaudeSDK(
     if (spawnThroughHolder && holderSocket) {
       const processId = adopting?.id ?? crypto.randomUUID();
       sdkOptions.spawnClaudeCodeProcess = (spawnOptions: SpawnOptions) => {
-        held.process = createHeldClaudeProcess(
+        held.process = createHeldProcess(
           holderSocket,
           adopting
             ? { op: 'attach', id: processId }
@@ -3299,20 +3300,7 @@ async function listHeldClaudeSessions(): Promise<HeldChatSession[]> {
   if (!socketPath) {
     return [];
   }
-  // Read once at startup, so a busy event loop or a slow holder gets more
-  // than one chance; a failure here leaves every held chat without a server.
-  let processes: HeldProcessSummary[] = [];
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      ({ processes } = await listHeldProcesses(socketPath, 5000));
-      break;
-    } catch (error) {
-      if (attempt >= 3) {
-        throw error;
-      }
-      await new Promise((resolve) => { setTimeout(resolve, attempt * 1000); });
-    }
-  }
+  const processes = await listHeldProcessesForAdoption(socketPath);
   const sessions: HeldChatSession[] = [];
   for (const entry of processes) {
     const meta = entry.meta ?? {};

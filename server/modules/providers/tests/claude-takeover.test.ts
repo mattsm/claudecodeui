@@ -9,8 +9,8 @@ import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-s
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
   listHeldProcesses,
-  type HeldClaudeProcess,
-} from '@/modules/providers/list/claude/claude-process-holder.provider.js';
+  type HeldProcess,
+} from '@/modules/providers/shared/process-holder/process-holder.client.js';
 import {
   abortClaudeSDKSession,
   adoptHeldClaudeSession,
@@ -95,17 +95,17 @@ setInterval(() => {}, 1000);
 type Bridge = {
   createQuery: NonNullable<ProviderRuntimeContext['createQuery']>;
   /** The holder-backed process, once the runtime has spawned or attached it. */
-  process: () => HeldClaudeProcess | null;
+  process: () => HeldProcess | null;
   options: () => AnyRecord | null;
 };
 
 /** Stands in for the SDK: prompt messages to stdin, stdout lines as messages. */
 function createBridge(cli: string, cwd: string): Bridge {
-  let held: HeldClaudeProcess | null = null;
+  let held: HeldProcess | null = null;
   let seenOptions: AnyRecord | null = null;
   const createQuery: Bridge['createQuery'] = ({ prompt, options }) => {
     seenOptions = options;
-    const spawnProcess = options.spawnClaudeCodeProcess as (spawnOptions: AnyRecord) => HeldClaudeProcess;
+    const spawnProcess = options.spawnClaudeCodeProcess as (spawnOptions: AnyRecord) => HeldProcess;
     held = spawnProcess({
       command: process.execPath,
       args: [cli],

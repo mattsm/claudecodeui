@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// cloudcli-holder: owns Claude Code processes for CloudCLI so they outlive a
-// server restart. It runs as its own service; the server connects to its Unix
+// cloudcli-holder: owns chat processes (Claude Code, Codex, OpenCode) for
+// CloudCLI so they outlive a server restart. It runs as its own service; the server connects to its Unix
 // socket, and a server that starts later attaches to the processes again.
 //
 // Keep this file small and free of dependencies. Every running chat lives in
@@ -12,13 +12,17 @@
 //
 // Protocol (every frame is one line):
 //   The client's first line is a JSON request:
-//     {"op":"spawn","v":1,"id":ID,"command":..,"args":[..],"cwd":..,"env":{..},"meta":{..}}
+//     {"op":"spawn","v":1,"id":ID,"command":..,"args":[..],"cwd":..,"env":{..},"meta":{..},"input":..}
+//       `input` (optional, feature "input"): written to stdin, which is then
+//       closed. The process is not released by that, unlike with "end".
 //     {"op":"attach","v":1,"id":ID}
 //     {"op":"list","v":1}
 //     {"op":"kill","v":1,"id":ID,"signal":"SIGTERM"}
 //   Holder to client:
 //     "N LINE"   line N of the process's stdout (N counts from 1)
 //     "#JSON"    {"t":"hello"|"exit"|"error"|"list"|"stderr", ...}
+//                hello and list carry "features": the optional parts of the
+//                protocol this holder knows.
 //   Client to holder, after the request:
 //     ">LINE"    one line for the process's stdin
 //     "#JSON"    {"t":"ack","n":N} | {"t":"end"} | {"t":"kill","signal":S} | {"t":"meta","meta":{..}}
@@ -32,7 +36,8 @@ import net from 'node:net';
 import path from 'node:path';
 
 const PROTOCOL_VERSION = 1;
-const HOLDER_VERSION = '1.0.2';
+const HOLDER_VERSION = '1.1.0';
+const FEATURES = ['input'];
 
 const SOCKET_PATH = process.argv[2] || process.env.CLOUDCLI_HOLDER_SOCKET;
 // A process nobody attaches to for this long is killed; a server that does not
@@ -75,7 +80,8 @@ const held = new Map();
  * @property {number} bufferBytes
  * @property {number} lost           lines dropped unacked
  * @property {net.Socket | null} client
- * @property {boolean} stdinEnded
+ * @property {boolean} stdinEnded     the server released the process
+ * @property {boolean} stdinClosed    stdin is closed (released, or `input` sent)
  * @property {{code: number | null, signal: string | null} | null} exited
  * @property {NodeJS.Timeout | null} timer
  */
@@ -187,7 +193,7 @@ function attachClient(entry, socket) {
   entry.client = socket;
   clearTimer(entry);
   frame(socket, {
-    t: 'hello', v: PROTOCOL_VERSION, holder: HOLDER_VERSION, ...summary(entry),
+    t: 'hello', v: PROTOCOL_VERSION, holder: HOLDER_VERSION, features: FEATURES, ...summary(entry),
   });
   for (const { n, line } of entry.buffer) {
     socket.write(`${n} ${line}\n`);
@@ -245,6 +251,7 @@ function startProcess(request, socket) {
     lost: 0,
     client: null,
     stdinEnded: false,
+    stdinClosed: false,
     exited: null,
     timer: null,
   };
@@ -271,6 +278,10 @@ function startProcess(request, socket) {
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => frame(entry.client, { t: 'stderr', d: chunk }));
   child.stdin.on('error', () => { /* the process has exited; its exit is reported */ });
+  if (typeof request.input === 'string') {
+    entry.stdinClosed = true;
+    child.stdin.end(request.input);
+  }
   child.on('error', (error) => {
     log(entry.id, 'process error', error.message);
     if (!child.pid) {
@@ -306,7 +317,7 @@ function handleClientFrame(entry, socket, line) {
     return;
   }
   if (line.startsWith('>')) {
-    if (!entry.stdinEnded && !entry.exited) {
+    if (!entry.stdinClosed && !entry.exited) {
       entry.child.stdin.write(`${line.slice(1)}\n`);
     }
     return;
@@ -327,7 +338,10 @@ function handleClientFrame(entry, socket, line) {
     case 'end':
       if (!entry.stdinEnded) {
         entry.stdinEnded = true;
-        entry.child.stdin.end();
+        if (!entry.stdinClosed) {
+          entry.stdinClosed = true;
+          entry.child.stdin.end();
+        }
       }
       return;
     case 'kill':
@@ -349,7 +363,7 @@ function handleRequest(request, socket) {
   switch (request.op) {
     case 'list':
       frame(socket, {
-        t: 'list', v: PROTOCOL_VERSION, holder: HOLDER_VERSION, pid: process.pid,
+        t: 'list', v: PROTOCOL_VERSION, holder: HOLDER_VERSION, features: FEATURES, pid: process.pid,
         processes: Array.from(held.values(), summary),
       });
       socket.end();
