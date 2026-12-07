@@ -199,6 +199,7 @@ export function useSessionProtection() {
           startedAt: snapshotStartedAt ?? existing?.startedAt ?? now,
           ...(snapshot.background ? { background: true } : {}),
           ...(snapshot.tasks ? { tasks: snapshot.tasks } : {}),
+          ...(snapshot.model ?? existing?.model ? { model: snapshot.model ?? existing?.model } : {}),
         });
       }
 

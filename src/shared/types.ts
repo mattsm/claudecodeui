@@ -184,6 +184,10 @@ export type BackgroundTaskSummary = {
   taskType: string;
   description: string;
   workflowName?: string;
+  /** The model an Agent call asked for; absent when the agent runs on its default. */
+  model?: string;
+  /** The agent type an Agent call named (`subagent_type`), such as `Explore`. */
+  agentType?: string;
   /** When the task started (epoch ms). The activity indicator counts from the earliest. */
   startedAt: number;
   /**
@@ -214,6 +218,8 @@ export type SessionActivity = {
   background?: boolean;
   /** The background tasks the session still has running, with or without a response in flight. */
   tasks?: BackgroundTaskSummary[];
+  /** The model recorded on the session, as the running-sessions poll reports it. */
+  model?: string;
 };
 
 /** Every busy session, keyed by session id. Read it to tell whether a session is busy; check `background` to tell how. */
@@ -257,6 +263,8 @@ export type SessionActivitySnapshot = {
   /** True when the server lists the session for its background tasks alone, with no chat run. */
   background?: boolean;
   tasks?: BackgroundTaskSummary[];
+  /** The model recorded on the session. */
+  model?: string;
 };
 
 // ---------------------------

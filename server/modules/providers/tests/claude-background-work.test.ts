@@ -145,6 +145,34 @@ test('a task started for a call the session itself made is its own; one from ins
   assert.equal(tracker.list()[0].tasks[0].nested, true);
 });
 
+test('an agent task carries the model and agent type its Agent call asked for', () => {
+  const tracker = createBackgroundWorkTracker();
+  tracker.apply('s1', {
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'toolu_a1', name: 'Agent', input: { description: 'Survey', prompt: 'p', subagent_type: 'Explore', model: 'haiku' } },
+      { type: 'tool_use', id: 'toolu_a2', name: 'Agent', input: { description: 'Plain', prompt: 'p' } },
+    ] },
+  });
+  // An agent's own Agent call: its task is nested, and still says its model.
+  tracker.apply('s1', {
+    type: 'assistant',
+    parent_tool_use_id: 'toolu_a1',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_a3', name: 'Agent', input: { prompt: 'p', model: 'sonnet' } }] },
+  });
+  tracker.apply('s1', started('a1', { tool_use_id: 'toolu_a1', task_type: 'local_agent' }));
+  tracker.apply('s1', started('a2', { tool_use_id: 'toolu_a2', task_type: 'local_agent' }));
+  tracker.apply('s1', started('a3', { tool_use_id: 'toolu_a3', task_type: 'local_agent' }));
+
+  const tasks = tracker.list()[0].tasks.map(({ taskId, model, agentType, nested }) => ({ taskId, model, agentType, nested }));
+  assert.deepEqual(tasks, [
+    { taskId: 'a1', model: 'haiku', agentType: 'Explore', nested: undefined },
+    { taskId: 'a2', model: undefined, agentType: undefined, nested: undefined },
+    { taskId: 'a3', model: 'sonnet', agentType: undefined, nested: true },
+  ]);
+});
+
 test('a task_started without a tool_use_id is not tracked', () => {
   // Housekeeping tasks the CLI starts on its own have no launching call and
   // nothing in the transcript to show them under.
