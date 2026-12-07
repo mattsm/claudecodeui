@@ -32,7 +32,7 @@ import net from 'node:net';
 import path from 'node:path';
 
 const PROTOCOL_VERSION = 1;
-const HOLDER_VERSION = '1.0.1';
+const HOLDER_VERSION = '1.0.2';
 
 const SOCKET_PATH = process.argv[2] || process.env.CLOUDCLI_HOLDER_SOCKET;
 // A process nobody attaches to for this long is killed; a server that does not
@@ -418,8 +418,15 @@ function shutdown(signal) {
   setTimeout(() => process.exit(0), held.size ? 3000 : 0).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
-// One bad request must not end every chat the holder keeps.
-process.on('uncaughtException', (error) => log('uncaught exception:', error?.stack ?? String(error)));
+// One bad request must not end every chat the holder keeps. Before the holder
+// listens there is nothing to keep, and a failed start must exit non-zero so
+// systemd restarts it.
+process.on('uncaughtException', (error) => {
+  log('uncaught exception:', error?.stack ?? String(error));
+  if (!server.listening) {
+    process.exit(1);
+  }
+});
 process.on('SIGINT', () => shutdown('SIGINT'));
 
 // A live socket means another holder owns it; a stale one is left from a crash.

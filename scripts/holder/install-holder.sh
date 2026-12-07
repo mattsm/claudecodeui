@@ -60,7 +60,8 @@ running_holder() {
     s.on("connect", () => s.write(JSON.stringify({ op: "list", v: 1 }) + "\n"));
     s.on("data", (d) => { b += d; if (!b.includes("\n")) return; s.destroy();
       const a = JSON.parse(b.slice(1, b.indexOf("\n")));
-      console.log(a.holder ?? "?", (a.processes ?? []).filter((p) => !p.exited).length); });
+      if (a.t !== "list" || !Array.isArray(a.processes)) return;
+      console.log(a.holder ?? "?", a.processes.filter((p) => !p.exited).length); });
     s.on("error", () => process.exit(1));' "$socket" 2>/dev/null || true
 }
 
