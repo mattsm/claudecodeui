@@ -152,3 +152,38 @@ test('a turn the poll reports after background work can be interrupted', () => {
   assert.equal(activity?.canInterrupt, true, 'Stop must reach the turn');
   assert.equal(result.current.isSessionProcessing('session-1'), true);
 });
+
+test('the models the poll reports survive the open chat marking its own work', () => {
+  const { result } = renderHook(() => useSessionProtection());
+  const agent = task({ taskId: 'a1', toolUseId: 'toolu_agent', taskType: 'local_agent', workflowName: undefined, description: 'Survey' });
+
+  // The open chat reads its tasks from the transcript first: no models there.
+  act(() => {
+    result.current.markSessionBackground('session-1', [agent]);
+  });
+  // The poll then lists the same task with the model its Agent call asked for.
+  act(() => {
+    result.current.syncProcessingSessions([{
+      sessionId: 'session-1', startedAt: agent.startedAt, canInterrupt: false, background: true, model: 'opus[1m]',
+      tasks: [{ ...agent, model: 'haiku', agentType: 'Explore' }],
+    }]);
+  });
+  assert.equal(result.current.getSessionActivity('session-1')?.model, 'opus[1m]');
+  assert.equal(result.current.getSessionActivity('session-1')?.tasks?.[0].model, 'haiku');
+
+  // The chat marks its work again from the transcript; the models stay.
+  act(() => {
+    result.current.markSessionBackground('session-1', [{ ...agent, description: 'Survey the repo' }]);
+  });
+  const activity = result.current.getSessionActivity('session-1');
+  assert.equal(activity?.model, 'opus[1m]');
+  assert.equal(activity?.tasks?.[0].model, 'haiku');
+  assert.equal(activity?.tasks?.[0].agentType, 'Explore');
+  assert.equal(activity?.tasks?.[0].description, 'Survey the repo');
+
+  // A new turn keeps the chat's model too.
+  act(() => {
+    result.current.markSessionProcessing('session-1');
+  });
+  assert.equal(result.current.getSessionActivity('session-1')?.model, 'opus[1m]');
+});
