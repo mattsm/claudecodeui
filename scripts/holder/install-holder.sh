@@ -7,8 +7,9 @@
 # ~/.local/share/cloudcli/holder/ under a name with its version, so a release
 # switch never changes the file a running holder was started from. The unit
 # runs outside cloudcli.service, so restarting CloudCLI leaves the held chats
-# running. Restarting the holder itself ends every held chat; this script
-# only restarts it when --start is given and nothing is held.
+# running. Restarting the holder itself ends every held chat, so with --start
+# this script restarts it only when the running holder is another version and
+# holds nothing.
 set -euo pipefail
 
 node="${1:-}"
@@ -47,22 +48,29 @@ TimeoutStopSec=15
 WantedBy=default.target
 EOF
 
-changed=1
-if [[ -f "$unit" ]] && cmp -s "$unit" "$unit.new"; then changed=0; fi
 mv "$unit.new" "$unit"
 systemctl --user daemon-reload
 systemctl --user enable cloudcli-holder.service >/dev/null
 
+# "VERSION COUNT" from the running holder: its version and its live processes.
+running_holder() {
+  "$node" -e '
+    const s = require("net").connect(process.argv[1]); let b = "";
+    setTimeout(() => process.exit(1), 3000).unref();
+    s.on("connect", () => s.write(JSON.stringify({ op: "list", v: 1 }) + "\n"));
+    s.on("data", (d) => { b += d; if (!b.includes("\n")) return; s.destroy();
+      const a = JSON.parse(b.slice(1, b.indexOf("\n")));
+      console.log(a.holder ?? "?", (a.processes ?? []).filter((p) => !p.exited).length); });
+    s.on("error", () => process.exit(1));' "$socket" 2>/dev/null || true
+}
+
 if [[ "${2:-}" == --start ]]; then
   if systemctl --user is-active --quiet cloudcli-holder.service; then
-    if (( changed )); then
-      held="$("$node" -e '
-        const s = require("net").connect(process.argv[1]); let b = "";
-        s.on("connect", () => s.write(JSON.stringify({ op: "list", v: 1 }) + "\n"));
-        s.on("data", (d) => { b += d; if (b.includes("\n")) { console.log(JSON.parse(b.slice(1)).processes.filter((p) => !p.exited).length); s.destroy(); } });
-        s.on("error", () => console.log(0));' "$socket")"
-      if [[ "$held" != 0 ]]; then
-        echo "The holder has $held chat process(es); not restarting it. Restart it when CloudCLI is idle." >&2
+    read -r running held <<< "$(running_holder)" || true
+    if [[ "${running:-}" != "$version" ]]; then
+      if [[ -z "${running:-}" || "${held:-}" != 0 ]]; then
+        echo "The running holder (${running:-unreadable}) has ${held:-unknown} chat process(es); not restarting it." >&2
+        echo "Run this again with --start when CloudCLI is idle." >&2
         exit 1
       fi
       systemctl --user restart cloudcli-holder.service

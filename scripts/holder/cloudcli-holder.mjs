@@ -32,7 +32,7 @@ import net from 'node:net';
 import path from 'node:path';
 
 const PROTOCOL_VERSION = 1;
-const HOLDER_VERSION = '1.0.0';
+const HOLDER_VERSION = '1.0.1';
 
 const SOCKET_PATH = process.argv[2] || process.env.CLOUDCLI_HOLDER_SOCKET;
 // A process nobody attaches to for this long is killed; a server that does not
@@ -210,11 +210,29 @@ function startProcess(request, socket) {
     socket.end();
     return;
   }
-  const child = spawn(request.command, request.args.map(String), {
-    cwd: typeof request.cwd === 'string' ? request.cwd : undefined,
-    env: request.env && typeof request.env === 'object' ? request.env : process.env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  let child;
+  try {
+    child = spawn(request.command, request.args.map(String), {
+      cwd: typeof request.cwd === 'string' ? request.cwd : undefined,
+      env: request.env && typeof request.env === 'object' ? request.env : process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    // E2BIG, ENOMEM, a bad cwd: spawn throws instead of emitting 'error'.
+    log(request.id, 'spawn failed', error.message);
+    frame(socket, { t: 'error', message: error.message, code: error.code ?? null });
+    socket.end();
+    return null;
+  }
+  if (!child.stdin || !child.stdout || !child.stderr) {
+    // EMFILE/ENFILE: no pipes, and the error is emitted later.
+    child.once('error', (error) => {
+      log(request.id, 'spawn failed', error.message);
+      frame(socket, { t: 'error', message: error.message, code: error.code ?? null });
+      socket.end();
+    });
+    return null;
+  }
   /** @type {Held} */
   const entry = {
     id: request.id,
@@ -400,6 +418,8 @@ function shutdown(signal) {
   setTimeout(() => process.exit(0), held.size ? 3000 : 0).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+// One bad request must not end every chat the holder keeps.
+process.on('uncaughtException', (error) => log('uncaught exception:', error?.stack ?? String(error)));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
 // A live socket means another holder owns it; a stale one is left from a crash.
