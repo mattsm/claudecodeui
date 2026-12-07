@@ -28,6 +28,8 @@ test('archive disclosures hide only their own sessions and keep workspace restor
     isLoading: false,
     projects: [],
     runningSessionsCount: 0,
+    processingSessions: new Map(),
+    onStopTask: () => {},
     archivedProjects: [
       {
         projectId: 'saved',

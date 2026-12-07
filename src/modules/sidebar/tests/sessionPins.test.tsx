@@ -58,6 +58,7 @@ const listProps: SidebarProjectListProps = {
 };
 const contentProps = (mode: 'projects' | 'conversations'): ComponentProps<typeof SidebarContent> => ({
   isPWA: false, isMobile: false, isLoading: false, projects: PROJECTS, runningSessionsCount: 0,
+  processingSessions: new Map(), onStopTask: noop,
   archivedProjects: [], archivedSessions: [], archivedSessionsCount: 0, isArchivedSessionsLoading: false,
   recentConversations: [A, B], recentConversationsTotal: 2, recentConversationsHasMore: false,
   isRecentConversationsLoading: false, isLoadingMoreRecentConversations: false, recentConversationsError: false,
@@ -404,26 +405,19 @@ test('standalone recent rows retain their existing controls without a pin provid
 });
 
 
-test('Running does not reinsert ended off-page pins or include them in bulk selection', async () => {
+test('Running lists only the chats that are working, not ended off-page pins', async () => {
   mocks.load.mockResolvedValue(response([B]));
-  const runningProjects: Project[] = [{ ...PROJECTS[0], sessions: [PROJECTS[0].sessions![0]],
-    sessionMeta: { total: 1, hasMore: false } }];
-  const select = vi.fn();
   const props = contentProps('projects');
   props.searchMode = 'running';
-  props.projectListProps = { ...listProps, filteredProjects: runningProjects,
-    activeSessions: new Set(['a']), backgroundSessionIds: new Set(['a']),
-    sessionSelection: { projectId: 'project-1', sessionIds: new Set() }, onSetSessionSelection: select };
+  props.runningSessionsCount = 1;
+  props.processingSessions = new Map([['a', { statusText: null, canInterrupt: false, startedAt: NOW.getTime(), background: true }]]);
   function PinReadiness() {
     return <span>{useSessionPins()?.ready ? 'pins ready' : 'pins loading'}</span>;
   }
   render(<SessionPinsProvider projects={PROJECTS}><PinReadiness /><SidebarContent {...props} /></SessionPinsProvider>);
   await screen.findByText('pins ready');
   assert.equal(Boolean(screen.queryByText('Title b')), false);
-  assert.deepEqual([...screen.getByTestId('project-session-tree').querySelectorAll('[data-session-id]')]
-    .map((row) => row.getAttribute('data-session-id')), ['a']);
-  fireEvent.click(screen.getByRole('button', { name: 'sessions.selectAll' }));
-  assert.deepEqual([...select.mock.calls[0][0].sessionIds], ['a']);
+  assert.deepEqual(screen.getAllByTestId('active-chat').map((row) => row.querySelector('a')?.getAttribute('href')), ['/session/a']);
 });
 
 test('an off-page pinned child supplies ancestry without a loaded descendant and keeps loaded metadata authoritative', async () => {
