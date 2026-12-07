@@ -619,11 +619,25 @@ test('resolveProjectSelection returns the latest session selection, or nulls', (
   const { service } = createTestService({ sessions });
   service.setSessionPermissionMode('claude', 'session-1', 'plan');
 
+  // A Claude chat keeps the permission mode, and starts on the default model.
   assert.deepEqual(service.resolveProjectSelection('claude', '/repo'), {
     provider: 'claude',
-    model: 'opus',
-    effort: 'high',
+    model: null,
+    effort: null,
     permissionMode: 'plan',
+  });
+});
+
+test('resolveProjectSelection carries the model over for providers other than Claude', () => {
+  const sessions = createSessionStore({ 'session-1': 'gpt-5.4' }, { 'session-1': 'high' });
+  Object.assign(sessions.sessions.get('session-1')!, { provider: 'codex' });
+  const { service } = createTestService({ sessions });
+
+  assert.deepEqual(service.resolveProjectSelection('codex', '/repo'), {
+    provider: 'codex',
+    model: 'gpt-5.4',
+    effort: 'high',
+    permissionMode: null,
   });
 });
 

@@ -504,10 +504,14 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     projectPath: string,
   ): { provider: LLMProvider; model: string | null; effort: string | null; permissionMode: string | null } => {
     const row = sessions.getLatestProjectSelection(projectPath, provider);
+    // A new Claude chat starts on the catalog default, not on the model of the
+    // project's latest chat: helper chats run on smaller models, and that choice
+    // must not carry over to the next chat. The permission mode still does.
+    const keepsModel = provider !== 'claude';
     return {
       provider,
-      model: row?.model?.trim() || null,
-      effort: row?.effort?.trim() || null,
+      model: keepsModel ? row?.model?.trim() || null : null,
+      effort: keepsModel ? row?.effort?.trim() || null : null,
       permissionMode: row?.permission_mode?.trim() || null,
     };
   };
