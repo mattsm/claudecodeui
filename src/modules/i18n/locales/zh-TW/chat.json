@@ -345,6 +345,9 @@
     "zoomFit": "顯示整個對話",
     "textSmaller": "縮小文字",
     "textLarger": "放大文字",
-    "resize": "拖曳以調整大小"
+    "resize": "拖曳以調整大小",
+    "fromChat": "來自 {{name}}",
+    "fromAnotherChat": "來自另一個聊天",
+    "peerCount": "+ 來自其他聊天 {{count}} 則"
   }
 }

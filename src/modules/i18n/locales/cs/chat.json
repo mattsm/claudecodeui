@@ -445,6 +445,9 @@
     "zoomFit": "Zobrazit celou konverzaci",
     "textSmaller": "Menší text",
     "textLarger": "Větší text",
-    "resize": "Tažením změníte velikost"
+    "resize": "Tažením změníte velikost",
+    "fromChat": "Od {{name}}",
+    "fromAnotherChat": "Z jiného chatu",
+    "peerCount": "+ {{count}} z jiných chatů"
   }
 }

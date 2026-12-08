@@ -504,6 +504,9 @@
     "zoomFit": "전체 대화 보기",
     "textSmaller": "글자 작게",
     "textLarger": "글자 크게",
-    "resize": "드래그하여 크기 조절"
+    "resize": "드래그하여 크기 조절",
+    "fromChat": "{{name}}에서",
+    "fromAnotherChat": "다른 채팅에서",
+    "peerCount": "+ 다른 채팅에서 {{count}}개"
   }
 }

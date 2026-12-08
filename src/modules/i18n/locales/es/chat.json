@@ -443,6 +443,9 @@
     "zoomFit": "Mostrar toda la conversación",
     "textSmaller": "Texto más pequeño",
     "textLarger": "Texto más grande",
-    "resize": "Arrastra para cambiar el tamaño"
+    "resize": "Arrastra para cambiar el tamaño",
+    "fromChat": "De {{name}}",
+    "fromAnotherChat": "De otro chat",
+    "peerCount": "+ {{count}} de otros chats"
   }
 }

@@ -7,6 +7,9 @@ export type SessionUserPrompt = {
   index: number;
   timestamp: string;
   anchorId?: string;
+  /** Absent from servers older than the inter-chat marks; the client then tells the two apart itself. */
+  kind?: 'own' | 'peer';
+  sender?: string;
   text: string;
   truncated: boolean;
 };
@@ -19,11 +22,15 @@ export type SessionUserPrompts = {
 
 const PREVIEW_LENGTH = 280;
 
+const oneLine = (content: string) => {
+  const text = content.trim().replace(/\s+/g, ' ');
+  return text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH)}…` : text;
+};
+
 /** The user's own words in a turn, without the notes other chats queued onto it. */
 function ownPreview(content: string): string {
   const { peerParts, ownText } = splitUserTurn(content);
-  const text = (peerParts.length > 0 ? ownText : content).trim().replace(/\s+/g, ' ');
-  return text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH)}…` : text;
+  return oneLine(peerParts.length > 0 ? ownText : content);
 }
 
 const sameMessage = (message: ChatMessage, target: Pick<TranscriptMessageTarget, 'timestamp' | 'anchorId'>) => (
@@ -46,20 +53,23 @@ export function findTranscriptMessageIndex(
   return -1;
 }
 
-/** The timeline's entries for the server's list of user turns, oldest first, leaving out notes other chats sent. */
+/** The timeline's entries for the server's list of user turns, oldest first: the user's messages and notes from other chats. */
 export function entriesFromPrompts(listed: SessionUserPrompts | null): ChatTimelineEntry[] {
   if (!listed) return [];
   const total = Math.max(listed.total, 1);
   const entries: ChatTimelineEntry[] = [];
   for (const prompt of listed.prompts) {
-    if (!isOwnPromptMessage({ type: 'user', content: prompt.text, timestamp: prompt.timestamp })) continue;
+    const source = prompt.kind
+      ?? (isOwnPromptMessage({ type: 'user', content: prompt.text, timestamp: prompt.timestamp }) ? 'own' : 'peer');
     entries.push({
       key: prompt.anchorId ?? `${prompt.timestamp}#${prompt.index}`,
       index: prompt.index,
       total,
       timestamp: prompt.timestamp,
       anchorId: prompt.anchorId,
-      text: ownPreview(prompt.text),
+      source,
+      ...(prompt.sender ? { sender: prompt.sender } : {}),
+      text: source === 'own' ? ownPreview(prompt.text) : oneLine(prompt.text),
       position: Math.min(prompt.index / total, 1),
     });
   }
@@ -98,6 +108,7 @@ export function withUnlistedMessages(
       total,
       timestamp,
       anchorId: message.transcriptAnchorId,
+      source: 'own',
       text: ownPreview(String(message.content)),
       position: 1,
     });
@@ -180,6 +191,32 @@ export function zoomTimelineView(view: TimelineView, nextZoom: number, fraction:
   const anchor = positionAtRailFraction(view, fraction);
   const zoom = Math.min(Math.max(nextZoom, 1), MAX_TIMELINE_ZOOM);
   return clampTimelineView({ zoom, start: anchor - fraction / zoom });
+}
+
+/** Space the default zoom leaves between neighbouring marks. */
+const DEFAULT_MARK_SPACING_PX = 20;
+
+/**
+ * The view a chat opens on: its newest messages, zoomed so their marks are
+ * at least about `spacingPx` apart. Marks are spaced by transcript rows, not
+ * evenly, so the zoom also makes the typical (median) gap among the newest
+ * marks that wide. A chat whose marks already have room stays on the whole
+ * conversation. Entries are oldest first.
+ */
+export function defaultTimelineView(
+  entries: Pick<ChatTimelineEntry, 'position'>[],
+  trackHeight: number,
+  spacingPx = DEFAULT_MARK_SPACING_PX,
+): TimelineView {
+  const fits = Math.floor(trackHeight / spacingPx);
+  if (trackHeight <= 0 || entries.length <= fits || fits < 2) return FIT_TIMELINE_VIEW;
+  const newest = entries.slice(-fits);
+  // The newest `fits` marks, plus a margin above the oldest of them so it does not sit on the rail's edge.
+  const spanZoom = 1 / (Math.max(1 - newest[0].position, 1e-6) * (fits / (fits - 1)));
+  const gaps = newest.slice(1).map((entry, i) => entry.position - newest[i].position).sort((a, b) => a - b);
+  const medianGap = gaps[Math.floor(gaps.length / 2)];
+  const gapZoom = medianGap > 0 ? spacingPx / (medianGap * trackHeight) : spanZoom;
+  return clampTimelineView({ zoom: Math.max(spanZoom, gapZoom), start: 1 });
 }
 
 /** Moves a zoomed view by `railFractions` rail heights; positive is toward the newest messages. */
