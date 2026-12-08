@@ -8,6 +8,7 @@ import {
   MAX_TIMELINE_ZOOM,
   bucketMarks,
   clampTimelineView,
+  defaultTimelineView,
   entriesFromPrompts,
   labelledMarks,
   panTimelineView,
@@ -40,13 +41,15 @@ const listed: SessionUserPrompts = {
   ],
 };
 
-test('marks sit at each message\'s place in the whole transcript, without notes from other chats', () => {
+test('marks sit at each message\'s place in the whole transcript, notes from other chats among them', () => {
+  // This list comes without kinds, as from an older server: the client tells the two apart.
   const entries = entriesFromPrompts(listed);
-  assert.deepEqual(entries.map((entry) => entry.index), [0, 100, 150]);
-  assert.deepEqual(entries.map((entry) => entry.position), [0, 0.5, 0.75]);
-  // A typed message with a note queued onto it shows only the typed part.
-  assert.equal(entries[1].text, 'check the queue');
-  assert.equal(entries[2].text, 'several lines of text');
+  assert.deepEqual(entries.map((entry) => entry.index), [0, 50, 100, 150]);
+  assert.deepEqual(entries.map((entry) => entry.position), [0, 0.25, 0.5, 0.75]);
+  assert.deepEqual(entries.map((entry) => entry.source), ['own', 'peer', 'own', 'own']);
+  // A typed message with a note queued onto it is the user's, and shows only the typed part.
+  assert.equal(entries[2].text, 'check the queue');
+  assert.equal(entries[3].text, 'several lines of text');
   assert.equal(entries[0].key, 'a0');
 });
 
@@ -62,10 +65,11 @@ test('a message sent after the list was fetched goes at the end until the next r
     own('just sent', '2026-12-07T16:00:00.000Z'),
   ];
   const merged = withUnlistedMessages(entries, listed, loaded);
-  assert.equal(merged.length, 4);
-  assert.equal(merged[3].text, 'just sent');
-  assert.equal(merged[3].position, 1);
-  assert.equal(merged[3].index, 200);
+  assert.equal(merged.length, 5);
+  assert.equal(merged[4].text, 'just sent');
+  assert.equal(merged[4].source, 'own');
+  assert.equal(merged[4].position, 1);
+  assert.equal(merged[4].index, 200);
   // Nothing new keeps the same array, so the rail does not redraw.
   assert.equal(withUnlistedMessages(entries, listed, loaded.slice(0, 1)), entries);
 });
@@ -176,4 +180,42 @@ test('labels keep one line apart and start from the oldest mark', () => {
   const marks = [0, 5, 20, 30, 39, 60].map((top) => ({ top }));
   assert.deepEqual(labelledMarks(marks, 18).map((mark) => mark.top), [0, 20, 39, 60]);
   assert.deepEqual(labelledMarks([], 18), []);
+});
+
+test('the endpoint\'s kinds and senders carry over; a server without them is classified here', () => {
+  const entries = entriesFromPrompts({
+    total: 100,
+    prompts: [
+      { ...prompt(10, 'check the lab'), kind: 'own' },
+      { ...prompt(20, 'gate passed.'), kind: 'peer', sender: 'wireless lab master' },
+      { ...prompt(30, 'tick: idle.'), kind: 'peer' },
+    ],
+  });
+  assert.deepEqual(entries.map((e) => [e.source, e.sender ?? null, e.text]), [
+    ['own', null, 'check the lab'],
+    ['peer', 'wireless lab master', 'gate passed.'],
+    ['peer', null, 'tick: idle.'],
+  ]);
+  const older = entriesFromPrompts(listed);
+  assert.deepEqual(older.map((e) => e.source), ['own', 'peer', 'own', 'own']);
+});
+
+test('a long chat opens on its newest messages with room between marks; a short one fits', () => {
+  const even = Array.from({ length: 200 }, (_, i) => ({ position: i / 200 }));
+  const view = defaultTimelineView(even, 500);
+  // 25 marks fit at 20px; the newest 25 of 200 fill the rail.
+  assert.ok(view.zoom > 7 && view.zoom < 8.5, `zoom ${view.zoom}`);
+  assert.ok(Math.abs(view.start - (1 - 1 / view.zoom)) < 1e-9);
+  const gap = railFraction(view, even[199].position) - railFraction(view, even[198].position);
+  assert.ok(gap * 500 >= 19.5, `gap ${gap * 500}px`);
+  assert.deepEqual(defaultTimelineView(even.slice(0, 20), 500), FIT_TIMELINE_VIEW);
+  assert.deepEqual(defaultTimelineView(even, 0), FIT_TIMELINE_VIEW);
+});
+
+test('the default zoom widens the typical gap when marks bunch up', () => {
+  // Pairs of marks one row apart, pairs far apart: the median gap is the short one.
+  const bunched = Array.from({ length: 100 }, (_, i) => ({ position: (Math.floor(i / 2) * 10 + (i % 2)) / 500 }));
+  const view = defaultTimelineView(bunched, 500);
+  const gaps = bunched.slice(-25).slice(1).map((e, i) => (e.position - bunched.slice(-25)[i].position) * view.zoom * 500).sort((a, b) => a - b);
+  assert.ok(gaps[Math.floor(gaps.length / 2)] >= 19.5, `median gap ${gaps[Math.floor(gaps.length / 2)]}px`);
 });
