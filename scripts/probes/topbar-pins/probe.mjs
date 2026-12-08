@@ -81,6 +81,9 @@ try {
   check('eight pins are listed', (await tool('list_pins')).length === before + PINS.length);
   const updated = await tool('pin', { key: 'probe-2', state: 'ok' });
   check('an update keeps the fields it does not send', updated.title === PINS[1].title && updated.detail === PINS[1].detail);
+  // Read once: the steps below unpin some of the probe's pins.
+  const chat = updated.sessionId;
+  check('the pin belongs to the chat it named', Boolean(chat));
 
   const open = async (options) => {
     const context = await browser.newContext({ deviceScaleFactor: 2, timezoneId: 'America/Denver', ...options });
@@ -90,7 +93,6 @@ try {
     await page.locator('input[type="password"]').fill(PASS);
     await page.getByRole('button', { name: 'Sign In' }).click();
     await page.waitForTimeout(3000);
-    const chat = (await tool('list_pins')).find((pin) => pin.key === 'probe-1').sessionId;
     await page.goto(`${B}/session/${chat}`);
     await page.waitForTimeout(4000);
     return page;
@@ -127,12 +129,18 @@ try {
     await page.keyboard.press('Escape');
   }
 
-  const countBeforeUnpin = (await tool('list_pins')).length;
-  await shownChips(page).first().click();
-  const firstTitle = await page.getByTestId('agent-pin-card').locator('span.truncate').first().innerText();
-  await page.getByRole('button', { name: `Unpin ${firstTitle}` }).click();
+  // Unpin probe-3 by hand, from the strip or from the "+N" list, wherever it landed.
+  const handTitle = PINS[2].title;
+  const handChip = shownChips(page).filter({ hasText: handTitle });
+  if (await handChip.count()) {
+    await handChip.click();
+  } else {
+    await page.getByTestId('agent-pins-more').click();
+  }
+  await page.getByRole('button', { name: `Unpin ${handTitle}` }).click();
   await page.waitForTimeout(1000);
-  check('an unpin by hand removes the pin for the agent too', (await tool('list_pins')).length === countBeforeUnpin - 1);
+  check('an unpin by hand removes the pin for the agent too', !(await tool('list_pins')).some((pin) => pin.key === 'probe-3'));
+  await page.keyboard.press('Escape');
 
   await tool('unpin', { key: 'probe-4' });
   await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid="agent-pin-chip"]')].some((chip) => chip.textContent.includes('probe 4: mesh-30')), null, { timeout: 5000 });
