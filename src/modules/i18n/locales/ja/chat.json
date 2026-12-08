@@ -296,6 +296,9 @@
     "zoomFit": "会話全体を表示",
     "textSmaller": "文字を小さく",
     "textLarger": "文字を大きく",
-    "resize": "ドラッグしてサイズを変更"
+    "resize": "ドラッグしてサイズを変更",
+    "fromChat": "{{name}} から",
+    "fromAnotherChat": "別のチャットから",
+    "peerCount": "+ 他のチャットから {{count}} 件"
   }
 }

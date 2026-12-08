@@ -427,6 +427,7 @@ function ChatMessagesPane({
       {showTimeline && chatMessages.length > 0 && (
         <ChatTimeline
           entries={timelineEntries}
+          sessionKey={selectedSession?.id || currentSessionId}
           scrollContainerRef={scrollContainerRef}
           loadedStartPosition={loadedStartPosition}
           listOpen={timelineListOpen}

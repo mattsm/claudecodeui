@@ -488,6 +488,9 @@
     "zoomFit": "Tüm konuşmayı göster",
     "textSmaller": "Daha küçük metin",
     "textLarger": "Daha büyük metin",
-    "resize": "Boyutlandırmak için sürükleyin"
+    "resize": "Boyutlandırmak için sürükleyin",
+    "fromChat": "{{name}} gönderdi",
+    "fromAnotherChat": "Başka bir sohbetten",
+    "peerCount": "+ diğer sohbetlerden {{count}}"
   }
 }

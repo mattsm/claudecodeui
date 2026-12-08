@@ -405,6 +405,9 @@
     "zoomFit": "הצג את כל השיחה",
     "textSmaller": "טקסט קטן יותר",
     "textLarger": "טקסט גדול יותר",
-    "resize": "גרור כדי לשנות גודל"
+    "resize": "גרור כדי לשנות גודל",
+    "fromChat": "מאת {{name}}",
+    "fromAnotherChat": "מצ׳אט אחר",
+    "peerCount": "+ {{count}} מצ׳אטים אחרים"
   }
 }

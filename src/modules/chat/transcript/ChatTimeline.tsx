@@ -8,7 +8,7 @@ import {
   FIT_TIMELINE_VIEW,
   MAX_TIMELINE_ZOOM,
   bucketMarks,
-  clampTimelineView,
+  defaultTimelineView,
   labelledMarks,
   nearestEntryIndex,
   panTimelineView,
@@ -44,15 +44,21 @@ const LIST_TEXT_SIZES = [12, 13, 14, 16, 18];
 const LIST_DEFAULT_TEXT_SIZE = 12;
 const SETTINGS_STORAGE_KEY = 'chat-timeline-view';
 
-/** How the user left the timeline, kept per browser. */
-type TimelineSettings = { railZoom: number; listWidth: number; listTextSize: number };
+/** How the user left the list, kept per browser. */
+type TimelineSettings = { listWidth: number; listTextSize: number };
+
+/**
+ * The rail's view of each chat the user zoomed or moved in this page, so
+ * coming back to a chat finds the rail as it was left. A reload forgets them,
+ * and a chat opens on its default view.
+ */
+const viewByChat = new Map<string, TimelineView>();
 
 function readTimelineSettings(): TimelineSettings {
-  const fallback = { railZoom: 1, listWidth: LIST_DEFAULT_WIDTH_PX, listTextSize: LIST_DEFAULT_TEXT_SIZE };
+  const fallback = { listWidth: LIST_DEFAULT_WIDTH_PX, listTextSize: LIST_DEFAULT_TEXT_SIZE };
   try {
     const stored = JSON.parse(window.localStorage.getItem(SETTINGS_STORAGE_KEY) ?? '{}') as Partial<TimelineSettings>;
     return {
-      railZoom: clampTimelineView({ start: 0, zoom: Number(stored.railZoom) || 1 }).zoom,
       listWidth: Math.min(Math.max(Number(stored.listWidth) || fallback.listWidth, LIST_MIN_WIDTH_PX), LIST_MAX_WIDTH_PX),
       listTextSize: LIST_TEXT_SIZES.includes(Number(stored.listTextSize)) ? Number(stored.listTextSize) : fallback.listTextSize,
     };
@@ -71,6 +77,8 @@ function writeTimelineSettings(settings: TimelineSettings) {
 
 type ChatTimelineProps = {
   entries: ChatTimelineEntry[];
+  /** The chat shown; the rail keeps a view per chat while the page is open. */
+  sessionKey: string | null;
   scrollContainerRef: RefObject<HTMLDivElement>;
   /** Timeline position of the oldest loaded message: 0 once the whole transcript is loaded. */
   loadedStartPosition: number;
@@ -80,6 +88,14 @@ type ChatTimelineProps = {
   /** Scrolls the transcript to an entry, loading older history first when needed. */
   onSelect: (entry: ChatTimelineEntry) => Promise<boolean>;
 };
+
+/** Notes from other chats are amber, apart from the blue of the user's own marks and the grey band. */
+const PEER_TEXT_CLASS = 'text-amber-700 dark:text-amber-300';
+
+function markColour(entry: ChatTimelineEntry, onScreen: boolean): string {
+  if (entry.source === 'peer') return onScreen ? 'bg-amber-500 dark:bg-amber-400' : 'bg-amber-500/60 dark:bg-amber-400/60';
+  return onScreen ? 'bg-primary' : 'bg-primary/50 dark:bg-primary/60';
+}
 
 const isNarrowScreen = () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 639px)').matches;
 
@@ -94,6 +110,7 @@ const isNarrowScreen = () => typeof window !== 'undefined' && window.matchMedia?
  */
 function ChatTimeline({
   entries,
+  sessionKey,
   scrollContainerRef,
   loadedStartPosition,
   listOpen,
@@ -118,10 +135,12 @@ function ChatTimeline({
   // Room kept free for the quick-settings tab when the chat reaches the window's
   // right edge: beside the rail on wider screens, beside the list on a phone.
   const [edgeClearance, setEdgeClearance] = useState({ rail: 0, list: 0 });
-  // Zoom level, list width and list text size, as the user last left them.
+  // List width and text size, as the user last left them.
   const [settings, setSettings] = useState(readTimelineSettings);
-  // The part of the conversation the rail shows; its zoom is saved, its place starts at the newest messages.
-  const [view, setView] = useState<TimelineView>(() => clampTimelineView({ zoom: settings.railZoom, start: 1 }));
+  // The part of the conversation the rail shows: the chat's default view until the user zooms or moves the rail.
+  const [view, setView] = useState<TimelineView>(() => (sessionKey && viewByChat.get(sessionKey)) || FIT_TIMELINE_VIEW);
+  const userMovedRailRef = useRef(Boolean(sessionKey && viewByChat.has(sessionKey)));
+  const bandRef = useRef({ top: 0, bottom: 1 });
   // The pointer is over the rail or its labels; labels show only then, so they never sit over the chat for good.
   const [railHovered, setRailHovered] = useState(false);
 
@@ -137,12 +156,23 @@ function ChatTimeline({
 
   const changeView = useCallback((next: TimelineView) => {
     lastRailInteractionRef.current = Date.now();
+    userMovedRailRef.current = true;
     setView(next);
   }, []);
 
+  // Another chat opens on the view it was left with in this page, or on its default.
+  const previousSessionKeyRef = useRef(sessionKey);
   useEffect(() => {
-    if (Math.abs(view.zoom - settings.railZoom) > 1e-3) updateSettings({ railZoom: view.zoom });
-  }, [settings.railZoom, updateSettings, view.zoom]);
+    if (previousSessionKeyRef.current === sessionKey) return;
+    previousSessionKeyRef.current = sessionKey;
+    const saved = sessionKey ? viewByChat.get(sessionKey) : undefined;
+    userMovedRailRef.current = Boolean(saved);
+    setView(saved ?? FIT_TIMELINE_VIEW);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (userMovedRailRef.current && sessionKey) viewByChat.set(sessionKey, view);
+  }, [sessionKey, view]);
 
   const updateEdgeClearance = useCallback(() => {
     const column = columnRef.current;
@@ -226,9 +256,22 @@ function ChatTimeline({
   // A zoomed rail follows the chat: when the part on screen scrolls out of the
   // rail's window, the window moves to it, unless the user just moved the rail.
   useEffect(() => {
+    bandRef.current = band;
     if (Date.now() - lastRailInteractionRef.current < RAIL_INTERACTION_HOLD_MS) return;
     setView((current) => viewShowingBand(current, band));
   }, [band]);
+
+  // Until the user zooms, the rail shows the newest messages with room between
+  // their marks. Small changes (a new message) keep the current view.
+  const defaultView = useMemo(() => defaultTimelineView(entries, trackHeight), [entries, trackHeight]);
+  useEffect(() => {
+    if (userMovedRailRef.current) return;
+    setView((current) => (
+      Math.abs(current.zoom - defaultView.zoom) / defaultView.zoom < 0.05
+        ? current
+        : viewShowingBand(defaultView, bandRef.current)
+    ));
+  }, [defaultView]);
 
   // The wheel zooms and pans the rail. React's wheel handler is passive and
   // cannot stop the page from scrolling, so the listener is attached here.
@@ -254,6 +297,7 @@ function ChatTimeline({
         } else {
           next = panTimelineView(current, delta / rect.height);
         }
+        if (next !== current) userMovedRailRef.current = true;
         return next;
       });
       event.preventDefault();
@@ -378,6 +422,11 @@ function ChatTimeline({
   const previewY = previewEntry ? railFraction(view, previewEntry.position) * trackHeight : 0;
   const previewTop = Math.min(Math.max(previewY, PREVIEW_HALF_HEIGHT_PX), Math.max(trackHeight - PREVIEW_HALF_HEIGHT_PX, PREVIEW_HALF_HEIGHT_PX));
   const previewTime = previewEntry ? formatMessageTimestamp(previewEntry.timestamp)?.short : null;
+  const peerCount = entries.reduce((count, entry) => count + (entry.source === 'peer' ? 1 : 0), 0);
+  const ownCount = entries.length - peerCount;
+  const senderLabel = (entry: ChatTimelineEntry) => (
+    entry.sender ? t('timeline.fromChat', { name: entry.sender }) : t('timeline.fromAnotherChat')
+  );
   const trackTop = trackRef.current?.offsetTop ?? 0;
   const bandTop = railFraction(view, band.top) * trackHeight;
   const bandHeight = Math.max(6, (band.bottom - band.top) * view.zoom * trackHeight);
@@ -454,9 +503,10 @@ function ChatTimeline({
           <div
             key={entry.key}
             data-testid="chat-timeline-mark"
-            className={`pointer-events-none absolute -inset-x-0.5 h-[3px] -translate-y-1/2 rounded-full ${
-              entry.key === pendingKey ? 'animate-pulse bg-primary' : isOnScreen(entry) ? 'bg-primary' : 'bg-primary/50 dark:bg-primary/60'
-            } ${previewEntry?.key === entry.key ? '-inset-x-1 h-1 bg-primary' : ''}`}
+            data-source={entry.source}
+            className={`pointer-events-none absolute -inset-x-0.5 h-[3px] -translate-y-1/2 rounded-full ${markColour(entry, isOnScreen(entry))} ${
+              entry.key === pendingKey ? 'animate-pulse' : ''
+            } ${previewEntry?.key === entry.key ? '-inset-x-1 h-1' : ''}`}
             style={{ top }}
           />
         ))}
@@ -489,6 +539,7 @@ function ChatTimeline({
               style={{ top }}
             >
               <span className="flex-shrink-0 tabular-nums text-muted-foreground/80">{formatMessageTimestamp(entry.timestamp)?.short}</span>
+              {entry.source === 'peer' && <span className={`flex-shrink-0 ${PEER_TEXT_CLASS}`}>{senderLabel(entry)}:</span>}
               <span className="truncate">{entry.text}</span>
             </button>
           ))}
@@ -502,6 +553,7 @@ function ChatTimeline({
           style={{ top: trackTop + previewTop, marginRight: showLabels ? LABELS_WIDTH_PX + 8 : undefined }}
         >
           <div className="mb-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            {previewEntry.source === 'peer' && <span className={`font-medium ${PEER_TEXT_CLASS}`}>{senderLabel(previewEntry)}</span>}
             {previewTime}
             {pendingKey === previewEntry.key && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
           </div>
@@ -526,9 +578,12 @@ function ChatTimeline({
             className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-ew-resize rounded-l-xl hover:bg-primary/20 sm:block"
           />
           <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-            <span className="text-xs font-medium">
+            <span className="min-w-0 truncate text-xs font-medium">
               {t('timeline.heading')}
-              <span className="ml-1.5 text-muted-foreground">{entries.length}</span>
+              <span className="ml-1.5 text-muted-foreground">{ownCount}</span>
+              {peerCount > 0 && (
+                <span className={`ml-1.5 font-normal ${PEER_TEXT_CLASS}`}>{t('timeline.peerCount', { count: peerCount })}</span>
+              )}
             </span>
             <span className="flex items-center gap-0.5">
               <button
@@ -578,13 +633,17 @@ function ChatTimeline({
                       }}
                       className={`flex w-full gap-2 px-3 py-1.5 text-left leading-snug hover:bg-accent ${onScreen ? 'bg-accent/60' : ''}`}
                     >
-                      <span className={`mt-[0.5em] h-1.5 w-1.5 flex-shrink-0 rounded-full ${onScreen ? 'bg-primary' : 'bg-muted-foreground/40'}`} />
+                      <span
+                        data-source={entry.source}
+                        className={`mt-[0.5em] h-1.5 w-1.5 flex-shrink-0 rounded-full ${markColour(entry, onScreen)}`}
+                      />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5 text-[0.9em] text-muted-foreground">
+                          {entry.source === 'peer' && <span className={`font-medium ${PEER_TEXT_CLASS}`}>{senderLabel(entry)}</span>}
                           {formatMessageTimestamp(entry.timestamp)?.short}
                           {pendingKey === entry.key && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
                         </span>
-                        <span className="line-clamp-2 break-words">{entry.text}</span>
+                        <span className={`line-clamp-2 break-words ${entry.source === 'peer' ? 'text-muted-foreground' : ''}`}>{entry.text}</span>
                       </span>
                     </button>
                   </li>

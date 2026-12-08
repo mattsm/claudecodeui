@@ -317,6 +317,9 @@
     "zoomFit": "Afficher toute la conversation",
     "textSmaller": "Texte plus petit",
     "textLarger": "Texte plus grand",
-    "resize": "Faites glisser pour redimensionner"
+    "resize": "Faites glisser pour redimensionner",
+    "fromChat": "De {{name}}",
+    "fromAnotherChat": "D'une autre discussion",
+    "peerCount": "+ {{count}} d’autres discussions"
   }
 }

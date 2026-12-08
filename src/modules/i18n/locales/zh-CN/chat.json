@@ -512,6 +512,9 @@
     "zoomFit": "显示整个对话",
     "textSmaller": "缩小文字",
     "textLarger": "放大文字",
-    "resize": "拖动以调整大小"
+    "resize": "拖动以调整大小",
+    "fromChat": "来自 {{name}}",
+    "fromAnotherChat": "来自另一个聊天",
+    "peerCount": "+ 来自其他聊天 {{count}} 条"
   }
 }

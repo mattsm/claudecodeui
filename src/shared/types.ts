@@ -1041,10 +1041,14 @@ export type TranscriptMessageTarget = {
   anchorId?: string;
 };
 
-/** One of the user's own messages as the chat timeline draws and lists it. */
+/** One message on the chat timeline: one the user typed, or a note another chat sent into this one. */
 export type ChatTimelineEntry = TranscriptMessageTarget & {
   key: string;
-  /** The start of the user's own words, one line. */
+  /** `own` for a message the user typed, `peer` for a note another chat sent; peer marks have their own colour. */
+  source: 'own' | 'peer';
+  /** The chat a peer note came from, when the note names it. */
+  sender?: string;
+  /** The start of the message, one line: the user's own words, or the note's body. */
   text: string;
   /** 0 at the start of the conversation, 1 at its end. */
   position: number;

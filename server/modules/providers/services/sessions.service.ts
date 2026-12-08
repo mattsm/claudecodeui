@@ -104,15 +104,19 @@ type SessionDetails = {
 
 const MAX_CLOUDCLI_SESSION_NAME_WORDS = 4;
 
-/** One message the user sent, as the chat timeline lists it. */
+/** One user turn, as the chat timeline lists it. */
 type SessionUserPrompt = {
   /** Position in the whole transcript, the same count `total` and page offsets use. */
   index: number;
   timestamp: string;
   /** The provider's row id, when it has one; the client matches loaded rows by it. */
   anchorId?: string;
+  /** `own` for a message the user typed, `peer` for a note another chat sent. */
+  kind: 'own' | 'peer';
+  /** The chat a `peer` note came from, when the note names it. */
+  sender?: string;
+  /** The user's own words, or the note's body; cut at USER_PROMPT_TEXT_LIMIT. */
   text: string;
-  /** The text was cut at USER_PROMPT_TEXT_LIMIT. */
   truncated: boolean;
 };
 
@@ -120,6 +124,77 @@ type SessionUserPrompts = {
   total: number;
   prompts: SessionUserPrompt[];
 };
+
+//----------------- NOTES FROM OTHER CHATS ------------
+// Notes from other chats arrive as user turns. These shapes match the
+// client's fold in src/modules/chat/utils/peerMessages.ts; the two are tested
+// on the same examples.
+
+const PEER_INTRO = 'Another Claude session sent a message:';
+const CROSS_SESSION_OPEN = /^<cross-session-message\b([^>]*)>\s*/;
+const CROSS_SESSION_CLOSE = /\s*<\/cross-session-message>\s*$/;
+/** Tested against the first line only. */
+const NUDGE_OPENERS = [
+  /^From "[^"]+"/,
+  /^From (?:the |your )?[^,:.]{0,60}\b(?:master|chat|queue|lead|fork|agent)\b/i,
+  /^From (?!(?:the|a|an|my|our|your|this|that|these|those|what|where|when|which|here|there|now|then)\b)[^,:.]{1,50}[:,]/i,
+  /^MASTER to /,
+  /^.{0,60}\b(?:from|by|via) the MASTER chat\b/,
+  /^tick: /,
+  /^Overnight tick /,
+  /^NEWEST NOTE\b.{0,30}\bfrom /,
+];
+const QUEUED_MESSAGE_BOUNDARY = /\n[ \t]*\n---[ \t]*\n[ \t]*\n/;
+
+const NUDGE_SENDER_PREFIX = /^(?:From "[^"]+"|(?:NEWEST NOTE\b.{0,30}\b)?[Ff]rom (?:the |your )?[^,:.\n]{1,60}?)\s*[:,]\s*/;
+
+/** The chat a nudge's first line names, if it names one. */
+function nudgeSender(line: string): string | undefined {
+  const quoted = /^From "([^"]+)"/.exec(line);
+  if (quoted) return quoted[1];
+  if (/^MASTER to /.test(line) || /\b(?:from|by|via) the MASTER chat\b/.test(line)) return 'MASTER';
+  const named = /^(?:NEWEST NOTE\b.{0,30}\b)?[Ff]rom (?:the |your )?([^,:.]{1,60}?)\s*[:,]/.exec(line);
+  return named ? named[1].trim() : undefined;
+}
+
+/** A part of a user turn that another chat sent, with its sender and body; null for text the user typed. */
+function parsePeerPart(part: string): { sender?: string; body: string } | null {
+  let text = part.trimStart();
+  const hasIntro = text.startsWith(PEER_INTRO);
+  if (hasIntro) text = text.slice(PEER_INTRO.length).trimStart();
+  const open = CROSS_SESSION_OPEN.exec(text);
+  if (open) {
+    const sender = /\bfrom-name="([^"]*)"/.exec(open[1])?.[1] || undefined;
+    return { sender, body: text.slice(open[0].length).replace(CROSS_SESSION_CLOSE, '').trim() };
+  }
+  if (hasIntro) return { body: text.trim() };
+  const firstLine = text.split('\n', 1)[0].trim();
+  if (!NUDGE_OPENERS.some((opener) => opener.test(firstLine))) return null;
+  const sender = nudgeSender(firstLine);
+  // "From X:" already names the sender; the body starts after it.
+  const body = sender ? text.trim().replace(NUDGE_SENDER_PREFIX, '') : text.trim();
+  return { sender, body: body || text.trim() };
+}
+
+/**
+ * Whether a user turn is the user's own message or a note from another chat.
+ * A turn that holds the user's text next to a queued note is the user's, and
+ * its text is the user's part alone.
+ */
+export function classifyUserTurn(content: string): { kind: 'own' | 'peer'; sender?: string; text: string } {
+  const ownParts: string[] = [];
+  let firstPeer: { sender?: string; body: string } | null = null;
+  for (const part of content.split(QUEUED_MESSAGE_BOUNDARY)) {
+    const peer = parsePeerPart(part);
+    if (peer) firstPeer ??= peer;
+    else if (part.trim()) ownParts.push(part.trim());
+  }
+  if (!firstPeer) return { kind: 'own', text: content };
+  if (ownParts.length > 0) return { kind: 'own', text: ownParts.join('\n\n') };
+  return { kind: 'peer', ...(firstPeer.sender ? { sender: firstPeer.sender } : {}), text: firstPeer.body };
+}
+
+// ---------------------------
 
 /**
  * Enough of each message for a preview, and to tell a typed message from a
@@ -762,8 +837,8 @@ export const sessionsService = {
   /**
    * Every user-role text turn of a session, with its position in the whole
    * transcript, so the chat timeline can place and reach messages whose page
-   * is not loaded. Task reports the harness delivers as user turns are left
-   * out; telling a typed message from another chat's note is the client's job.
+   * is not loaded. Each is marked as the user's own message or a note from
+   * another chat. Task reports the harness delivers as user turns are left out.
    */
   async listUserPrompts(sessionId: string): Promise<SessionUserPrompts> {
     const history = await this.fetchHistory(sessionId, { limit: null, offset: 0 });
@@ -772,13 +847,17 @@ export const sessionsService = {
       if (message.role !== 'user' || message.kind !== 'text') return;
       if (message.isCompactSummary || message.compact || message.isLocalCommandStdout) return;
       const content = (message.content ?? '').trim();
+      // Task reports are the harness talking, not a message from anyone.
       if (!content || content.startsWith('<task-notification>')) return;
-      const truncated = content.length > USER_PROMPT_TEXT_LIMIT;
+      const { kind, sender, text } = classifyUserTurn(content);
+      const truncated = text.length > USER_PROMPT_TEXT_LIMIT;
       prompts.push({
         index,
         timestamp: message.timestamp,
         ...(message.transcriptAnchorId ? { anchorId: message.transcriptAnchorId } : {}),
-        text: truncated ? content.slice(0, USER_PROMPT_TEXT_LIMIT) : content,
+        kind,
+        ...(sender ? { sender } : {}),
+        text: truncated ? text.slice(0, USER_PROMPT_TEXT_LIMIT) : text,
         truncated,
       });
     });

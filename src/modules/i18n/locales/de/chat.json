@@ -365,6 +365,9 @@
     "zoomFit": "Gesamte Unterhaltung anzeigen",
     "textSmaller": "Kleinere Schrift",
     "textLarger": "Größere Schrift",
-    "resize": "Zum Ändern der Größe ziehen"
+    "resize": "Zum Ändern der Größe ziehen",
+    "fromChat": "Von {{name}}",
+    "fromAnotherChat": "Aus einem anderen Chat",
+    "peerCount": "+ {{count}} aus anderen Chats"
   }
 }

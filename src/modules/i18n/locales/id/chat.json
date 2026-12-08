@@ -402,6 +402,9 @@
     "zoomFit": "Tampilkan seluruh percakapan",
     "textSmaller": "Teks lebih kecil",
     "textLarger": "Teks lebih besar",
-    "resize": "Seret untuk mengubah ukuran"
+    "resize": "Seret untuk mengubah ukuran",
+    "fromChat": "Dari {{name}}",
+    "fromAnotherChat": "Dari obrolan lain",
+    "peerCount": "+ {{count}} dari obrolan lain"
   }
 }

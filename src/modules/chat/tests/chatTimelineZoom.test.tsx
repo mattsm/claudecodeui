@@ -19,6 +19,7 @@ const entries: ChatTimelineEntry[] = Array.from({ length: 200 }, (_, i) => ({
   index: i * 5,
   total: 1000,
   timestamp: new Date(Date.UTC(2026, 11, 7, 15, 0, i)).toISOString(),
+  source: 'own',
   text: `message ${i}`,
   position: (i * 5) / 1000,
 }));
@@ -59,6 +60,7 @@ const renderTimeline = (listOpen = false) => {
   const view = render(
     <ChatTimeline
       entries={entries}
+      sessionKey="session-a"
       scrollContainerRef={scrollContainerRef as never}
       loadedStartPosition={0}
       listOpen={listOpen}
