@@ -74,18 +74,18 @@ const tools = [
   {
     name: 'pin',
     description:
-      'Pin a short status item to the CloudCLI top bar, where the user sees it from every chat, or update the pin '
-      + 'with the same key. Use it for something that runs for a while and that the user wants to keep an eye on, '
-      + 'such as a running lab or a long build. Call it again with the same key to change the state or the detail; '
-      + 'a field you leave out keeps its value, an empty string clears it. Keys are shared by all chats, so another '
-      + 'chat can update or unpin the same item. A pin with no update for expires_in_minutes fades, and after twice '
-      + 'that long it is removed. Call unpin when the thing stops.',
+      'Pin a short status item to the CloudCLI top bar of this chat, or update this chat\'s pin with the same '
+      + 'key. Pins show only in the chat that set them. Use one for something that runs for a while and that the '
+      + 'user wants to keep an eye on, such as a running lab or a long build. Call it again with the same key to '
+      + 'change the state or the detail; a field you leave out keeps its value, an empty string clears it. A pin '
+      + 'with no update for expires_in_minutes fades, and after twice that long it is removed. Call unpin when the '
+      + 'thing stops.',
     inputSchema: {
       type: 'object',
       properties: {
         key: {
           type: 'string',
-          description: 'Your name for the pin, for example "lab-3". Letters, digits and . _ : / -, at most 80.',
+          description: 'Your name for the pin, unique in this chat, for example "lab-3". Letters, digits and . _ : / -, at most 80.',
         },
         title: { type: 'string', description: 'What the top bar shows, at most 80 characters. Required for a new pin.' },
         detail: { type: 'string', description: 'Optional: one line shown when the user opens the pin.' },
@@ -109,19 +109,23 @@ const tools = [
   },
   {
     name: 'unpin',
-    description: 'Remove the top bar pin with this key, for example when the lab it shows has stopped.',
+    description: 'Remove this chat\'s top bar pin with this key, for example when the lab it shows has stopped.',
     inputSchema: {
       type: 'object',
       properties: {
         key: { type: 'string', description: 'The key the pin was made with.' },
+        chat: CHAT_PROPERTY,
       },
       required: ['key'],
     },
   },
   {
     name: 'list_pins',
-    description: 'List every top bar pin, from every chat, with its key, state and the chat that last set it.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'List this chat\'s top bar pins with their keys, states and times.',
+    inputSchema: {
+      type: 'object',
+      properties: { chat: CHAT_PROPERTY },
+    },
   },
 ];
 

@@ -164,7 +164,6 @@ function WorkspaceMain({
         onMenuClick={onMenuClick}
         onRenameSession={onRenameSession}
         agentAsks={selectedSession && activeTab === 'chat' ? agentAsksPanel : null}
-        onOpenPinChat={onNavigateToSession}
         onOpenPinPath={openFileInEditor}
       />
 

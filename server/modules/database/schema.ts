@@ -155,15 +155,20 @@ CREATE TABLE IF NOT EXISTS agent_asks (
 `;
 
 /**
- * Small status items agents pin to the top bar, such as a running lab. An
- * agent picks `pin_key`, so a second call with the same key updates the pin in
- * place. The session columns follow `agent_asks`: `session_id` is the chat
- * that last set the pin and may be NULL until that chat is indexed.
+ * Small status items an agent pins to its chat's top bar, such as a running
+ * lab. Each pin belongs to one chat: `owner_key` is the chat's session id, or
+ * "provider:<id>" until the chat is indexed. An agent picks `pin_key`, unique
+ * within its chat, so a second call with the same key updates the pin.
+ *
+ * Replaces `agent_pins` (1.37.12-local.4, keys shared by all chats). That
+ * table is copied once and left in place, so local.4 still works after a
+ * rollback.
  */
-export const AGENT_PINS_TABLE_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS agent_pins (
+export const AGENT_CHAT_PINS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS agent_chat_pins (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    pin_key TEXT NOT NULL UNIQUE,
+    owner_key TEXT NOT NULL,
+    pin_key TEXT NOT NULL,
     session_id TEXT,
     provider_session_id TEXT,
     chat_label TEXT,
@@ -177,7 +182,8 @@ CREATE TABLE IF NOT EXISTS agent_pins (
     -- With no update for this long the pin fades; after twice as long it is removed.
     expires_after_minutes INTEGER NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (owner_key, pin_key)
 );
 `;
 

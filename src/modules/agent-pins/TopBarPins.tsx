@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
-import { useAgentPins } from '@/modules/agent-pins/context/AgentPinsContext';
+import { useChatPins } from '@/modules/agent-pins/hooks/useChatPins';
 import PinCard, { PinChip, PinStateDot } from '@/modules/agent-pins/PinCard';
 import type { AgentPin } from '@/shared/types';
 import { cn } from '@/shared/utils';
@@ -81,15 +81,16 @@ function Popover({ anchorRef, align, onClose, label, children }: PopoverProps) {
 type TopBarPinsProps = {
   /** Phone: one button with a count instead of the strip. */
   compact: boolean;
-  onOpenChat: (sessionId: string) => void;
+  /** The open chat; its pins are the only ones shown. */
+  sessionId: string | null;
   /** Opens a local path the way chat links do, in the editor side panel. */
   onOpenPath: (path: string) => void;
 };
 
-/** Rendered by the project-workspace module in the workspace header: the pins agents set, from every chat. */
-export default function TopBarPins({ compact, onOpenChat, onOpenPath }: TopBarPinsProps) {
+/** Rendered by the project-workspace module in the workspace header: the pins the open chat's agent set. */
+export default function TopBarPins({ compact, sessionId, onOpenPath }: TopBarPinsProps) {
   const { t } = useTranslation();
-  const { pins, now, remove } = useAgentPins();
+  const { pins, now, remove } = useChatPins(sessionId);
   const stripRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const overflowButtonRef = useRef<HTMLButtonElement>(null);
@@ -140,10 +141,6 @@ export default function TopBarPins({ compact, onOpenChat, onOpenPath }: TopBarPi
     onOpenPath(path);
   }, [onOpenPath]);
 
-  const openChat = useCallback((sessionId: string) => {
-    setOpenTarget(null);
-    onOpenChat(sessionId);
-  }, [onOpenChat]);
 
   const unpin = useCallback((id: number) => {
     void remove(id);
@@ -151,11 +148,11 @@ export default function TopBarPins({ compact, onOpenChat, onOpenPath }: TopBarPi
 
   const renderCards = (list: AgentPin[]) => list.map((pin, index) => (
     <div key={pin.id} className={cn(index > 0 && 'border-t border-border/60')}>
-      <PinCard pin={pin} now={now} onOpenChat={openChat} onOpenPath={openPath} onUnpin={unpin} />
+      <PinCard pin={pin} now={now} onOpenPath={openPath} onUnpin={unpin} />
     </div>
   ));
 
-  const listLabel = t('agentPins.listLabel', { defaultValue: 'Pinned by agents' });
+  const listLabel = t('agentPins.listLabel', { defaultValue: 'Pinned by this chat' });
 
   if (compact) {
     if (pins.length === 0) return null;
@@ -169,7 +166,7 @@ export default function TopBarPins({ compact, onOpenChat, onOpenPath }: TopBarPi
           type="button"
           onClick={() => setOpenTarget(openTarget === 'overflow' ? null : 'overflow')}
           aria-expanded={openTarget === 'overflow'}
-          aria-label={t('agentPins.compactLabel', { defaultValue: '{{count}} pinned by agents', count: pins.length })}
+          aria-label={t('agentPins.compactLabel', { defaultValue: '{{count}} pinned by this chat', count: pins.length })}
           data-testid="agent-pins-compact"
           className="relative flex h-7 flex-shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -216,7 +213,7 @@ export default function TopBarPins({ compact, onOpenChat, onOpenPath }: TopBarPi
           type="button"
           onClick={() => setOpenTarget(openTarget === 'overflow' ? null : 'overflow')}
           aria-expanded={openTarget === 'overflow'}
-          aria-label={t('agentPins.moreLabel', { defaultValue: '{{count}} more pinned by agents', count: hidden.length })}
+          aria-label={t('agentPins.moreLabel', { defaultValue: '{{count}} more pinned by this chat', count: hidden.length })}
           data-testid="agent-pins-more"
           className={cn(
             'flex h-7 flex-shrink-0 items-center gap-1 rounded-md border border-border/60 px-1.5 text-xs font-medium tabular-nums transition-colors',

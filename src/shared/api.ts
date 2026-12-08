@@ -324,9 +324,9 @@ export const api = {
       post(`/api/agent-asks/${id}/resolve`, body),
   },
 
-  // Status items agents pin to the top bar.
+  // Status items agents pin to their chat's top bar.
   agentPins: {
-    list: () => get('/api/agent-pins'),
+    list: (sessionId: string) => get(`/api/agent-pins${query({ sessionId })}`),
     remove: (id: number) => del(`/api/agent-pins/${id}`),
   },
 

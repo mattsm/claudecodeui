@@ -2,9 +2,9 @@ export { initializeDatabase } from '@/modules/database/init-db.js';
 export { closeConnection, getConnection, getDatabasePath } from '@/modules/database/connection.js';
 // agentAsksDb: used by the Agent Asks module to store the questions and acknowledgements agents record for the user.
 export { agentAsksDb } from '@/modules/database/repositories/agent-asks.db.js';
-// agentPinsDb: used by the Agent Asks module to store the status items agents pin to the top bar.
-export { agentPinsDb } from '@/modules/database/repositories/agent-pins.db.js';
-export type { AgentPinRow, AgentPinState, ListedAgentPinRow } from '@/modules/database/repositories/agent-pins.db.js';
+// agentPinsDb, providerOwnerKey: used by the Agent Asks module to store the status items agents pin to their chat's top bar.
+export { agentPinsDb, providerOwnerKey } from '@/modules/database/repositories/agent-pins.db.js';
+export type { AgentPinRow, AgentPinState } from '@/modules/database/repositories/agent-pins.db.js';
 export type {
   AgentAskKind,
   AgentAskRow,

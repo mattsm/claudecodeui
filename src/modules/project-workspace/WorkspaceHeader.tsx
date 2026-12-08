@@ -24,8 +24,6 @@ type WorkspaceHeaderProps = {
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
   /** Counts and toggle for the panel of items the chat's agent waits on the user for; null when no chat is on screen. */
   agentAsks: { isVisible: boolean; openCount: number; otherOpenCount: number; toggle: () => void } | null;
-  /** Opens the chat that set a top bar pin. */
-  onOpenPinChat: (sessionId: string) => void;
   /** Opens a pin's local file in the editor side panel. */
   onOpenPinPath: (path: string) => void;
 };
@@ -42,7 +40,6 @@ export default function WorkspaceHeader({
   onMenuClick,
   onRenameSession,
   agentAsks,
-  onOpenPinChat,
   onOpenPinPath,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
@@ -127,12 +124,12 @@ export default function WorkspaceHeader({
               onToggle={agentAsks.toggle}
             />
           )}
-          {isMobile && <TopBarPins compact onOpenChat={onOpenPinChat} onOpenPath={onOpenPinPath} />}
+          {isMobile && <TopBarPins compact sessionId={selectedSession?.id ?? null} onOpenPath={onOpenPinPath} />}
         </div>
 
         {!isMobile && (
           <div className="hidden min-w-0 flex-[1_1_0%] sm:flex">
-            <TopBarPins compact={false} onOpenChat={onOpenPinChat} onOpenPath={onOpenPinPath} />
+            <TopBarPins compact={false} sessionId={selectedSession?.id ?? null} onOpenPath={onOpenPinPath} />
           </div>
         )}
 

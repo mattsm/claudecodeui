@@ -1,4 +1,4 @@
-import { ExternalLink, FileText, MessageSquare, X } from 'lucide-react';
+import { ExternalLink, FileText, X } from 'lucide-react';
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -73,17 +73,15 @@ export function PinChip({ pin, now, isOpen = false, onClick, chipRef }: PinChipP
 type PinCardProps = {
   pin: AgentPin;
   now: number;
-  onOpenChat: (sessionId: string) => void;
   /** Opens a local path; a web link opens in a new browser tab. */
   onOpenPath: (path: string) => void;
   onUnpin: (id: number) => void;
 };
 
 /** Used by the top bar: one pin in full, in the open pin's panel and in each row of the overflow list. */
-export default function PinCard({ pin, now, onOpenChat, onOpenPath, onUnpin }: PinCardProps) {
+export default function PinCard({ pin, now, onOpenPath, onUnpin }: PinCardProps) {
   const { t } = useTranslation();
   const stale = isPinStale(pin, now);
-  const chatName = pin.sessionTitle || t('agentPins.untitledChat', { defaultValue: 'Untitled chat' });
   const stateLabel = pin.state
     ? t(`agentPins.state.${pin.state}`, { defaultValue: pin.state })
     : null;
@@ -106,22 +104,6 @@ export default function PinCard({ pin, now, onOpenChat, onOpenPath, onUnpin }: P
       </div>
       {pin.detail && <p className="break-words text-muted-foreground">{pin.detail}</p>}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-        {pin.sessionId ? (
-          <button
-            type="button"
-            onClick={() => onOpenChat(pin.sessionId as string)}
-            title={t('agentPins.openChat', { defaultValue: 'Open the chat that set this pin' })}
-            className="flex min-w-0 max-w-full items-center gap-1 hover:text-foreground hover:underline"
-          >
-            <MessageSquare className="h-3 w-3 flex-shrink-0" />
-            <span className="truncate">{chatName}</span>
-          </button>
-        ) : (
-          <span className="flex items-center gap-1">
-            <MessageSquare className="h-3 w-3 flex-shrink-0" />
-            {t('agentPins.unknownChat', { defaultValue: 'Chat not found' })}
-          </span>
-        )}
         {pin.link && isWebLink(pin.link) && (
           <a
             href={pin.link}
