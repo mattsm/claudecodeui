@@ -2,7 +2,8 @@
 // indexed a transcript from make-transcript.mjs. It checks the marks, the
 // hover preview, a click on a message whose page is not loaded, the phone
 // list, that the quick-settings tab covers neither the rail nor the list, the
-// rail's zoom and its labels, and the list's width and text size.
+// rail's zoom and its labels, the list's width and text size, the zoom a chat
+// opens on, and the amber marks of notes from other chats.
 // Exits non-zero on the first failed check.
 //
 //   PLAYWRIGHT=/path/to/playwright/index.mjs node probe.mjs \
@@ -59,28 +60,52 @@ const overlapsTab = (page, testId) => page.evaluate((id) => {
   return Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
 }, testId);
 
+const markGaps = (page) => page.evaluate(() => {
+  const tops = [...document.querySelectorAll('[data-testid="chat-timeline-mark"]')].map((m) => m.getBoundingClientRect().top).sort((a, b) => a - b);
+  const gaps = tops.slice(1).map((top, i) => top - tops[i]).sort((a, b) => a - b);
+  return { count: tops.length, median: gaps[Math.floor(gaps.length / 2)] ?? Infinity };
+});
+
 // Desktop.
 let page = await open({ viewport: { width: 1400, height: 900 } });
-const markCount = await page.getByTestId('chat-timeline-mark').count();
+const timelineZoom = async () => Number(await page.getByTestId('chat-timeline').getAttribute('data-zoom'));
+// A long chat opens on its newest messages with room between the marks.
+const opening = await markGaps(page);
+assert.ok(await timelineZoom() > 1, `a long chat opens zoomed (zoom ${await timelineZoom()})`);
+assert.ok(opening.median >= 18, `marks open about 20px apart (median ${opening.median}px)`);
+await shot(page, 'probe-00-default-zoom');
+await page.getByRole('button', { name: 'Show the whole conversation' }).click();
+await page.waitForTimeout(300);
+const ownMarks = page.locator('[data-testid="chat-timeline-mark"][data-source="own"]');
+const peerMarks = page.locator('[data-testid="chat-timeline-mark"][data-source="peer"]');
 // A dense rail draws marks closer than 3px as one.
-if (OWN_MESSAGES <= 60) assert.equal(markCount, OWN_MESSAGES, 'one mark per typed message, none for notes');
-else assert.ok(markCount > 0 && markCount <= OWN_MESSAGES, `${markCount} marks for ${OWN_MESSAGES} messages`);
+if (OWN_MESSAGES <= 60) assert.equal(await ownMarks.count(), OWN_MESSAGES, 'one mark per typed message');
+else assert.ok(await ownMarks.count() > 0 && await ownMarks.count() <= OWN_MESSAGES);
+assert.ok(await peerMarks.count() > 0, 'notes from other chats have marks');
+assert.match(await peerMarks.first().getAttribute('class'), /amber/, 'notes from other chats are amber');
 assert.equal(await overlapsTab(page, 'chat-timeline-track'), false, 'the tab covers the rail');
 await shot(page, 'probe-01-closed');
 
 const track = await page.getByTestId('chat-timeline-track').boundingBox();
-const markY = await page.getByTestId('chat-timeline-mark').nth(8)
+const markY = await ownMarks.nth(8)
   .evaluate((element) => element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2);
 await page.mouse.move(track.x + track.width / 2, markY);
 await page.waitForTimeout(300);
 // On a dense rail nearby marks share one element, so the ninth mark is message 9 only on a sparse one.
 assert.match(await page.getByTestId('chat-timeline-preview').innerText(), OWN_MESSAGES <= 60 ? /Message 9: please/ : /Message \d+: please/);
 await shot(page, 'probe-02-hover');
+const peerY = await peerMarks.last().evaluate((element) => element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2);
+await page.mouse.move(track.x + track.width / 2, peerY);
+await page.waitForTimeout(300);
+assert.match(await page.getByTestId('chat-timeline-preview').innerText(), /^From /, 'the preview of a note names its sender');
+await shot(page, 'probe-02b-hover-note');
 await page.mouse.move(700, 400);
 
 await page.getByRole('button', { name: 'Show your messages' }).last().click();
 await page.getByTestId('chat-timeline-list').waitFor();
 assert.equal(await overlapsTab(page, 'chat-timeline-list'), false, 'the tab covers the list');
+const noteRow = page.getByTestId('chat-timeline-list').locator('li').filter({ has: page.locator('[data-source="peer"]') }).first();
+assert.match(await noteRow.innerText(), /^From /, 'a note\'s list row names its sender');
 assert.equal(await rowState(page, 'Message 1: please'), 'not rendered', 'message 1 must start out unloaded');
 await page.getByTestId('chat-timeline-list').getByRole('button', { name: /Message 1: please/ }).click();
 await page.waitForTimeout(3000);
@@ -88,12 +113,15 @@ assert.equal(await rowState(page, 'Message 1: please'), 'on screen', 'the click 
 await shot(page, 'probe-03-after-click');
 await page.context().close();
 
-// Zoom: wheel, labels, buttons, and the list's size, kept across a reload.
+// Zoom: wheel, labels, buttons, and the list's size, which a reload keeps.
 page = await open({ viewport: { width: 1400, height: 900 } });
 const timeline = page.getByTestId('chat-timeline');
 const zoomOf = async () => Number(await timeline.getAttribute('data-zoom'));
 const startOf = async () => Number(await timeline.getAttribute('data-view-start'));
-assert.equal(await zoomOf(), 1, 'a new browser starts on the whole conversation');
+const defaultZoom = await zoomOf();
+assert.ok(defaultZoom > 1, 'a long chat opens zoomed');
+// From the whole conversation, a wheel up zooms in.
+await page.getByRole('button', { name: 'Show the whole conversation' }).click();
 const rail = await page.getByTestId('chat-timeline-track').boundingBox();
 await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height * 0.4);
 await page.mouse.wheel(0, -350);
@@ -114,7 +142,7 @@ await page.waitForTimeout(300);
 const zoomedOut = await zoomOf();
 assert.ok(zoomedOut < zoomed && zoomedOut > 1, `Ctrl+wheel zooms out (zoom ${zoomed} -> ${zoomedOut})`);
 
-const label = page.getByTestId('chat-timeline-label').first();
+const label = page.getByTestId('chat-timeline-label').filter({ hasText: /Message \d+:/ }).first();
 const labelMessage = /Message \d+:/.exec(await label.innerText())?.[0];
 await label.click();
 await page.waitForTimeout(3000);
@@ -145,7 +173,7 @@ await shot(page, 'probe-07-list-wide');
 await page.reload();
 await page.getByTestId('chat-timeline').waitFor({ state: 'attached', timeout: 20_000 });
 await page.waitForTimeout(3000);
-assert.equal(await zoomOf(), 4, 'the zoom survives a reload');
+assert.ok(Math.abs(await zoomOf() - defaultZoom) < 0.05, 'a reload opens on the default zoom again');
 await page.getByRole('button', { name: 'Show your messages' }).last().click();
 await list.waitFor();
 assert.equal(Math.round((await list.boundingBox()).width), width, 'the list width survives a reload');

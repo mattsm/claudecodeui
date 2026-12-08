@@ -1,5 +1,6 @@
 // Writes a synthetic Claude Code transcript for the chat timeline probe: 60
-// user turns (or TURNS), Bash and Agent tool cards, and notes from another chat.
+// user turns (or TURNS), Bash and Agent tool cards, notes from other chats in four
+// shapes, typed messages with a note queued onto them, and task reports.
 //   [TURNS=220] node make-transcript.mjs <out.jsonl> <session id> <project cwd>
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -34,12 +35,24 @@ const turns = Number(process.env.TURNS) || 60;
 for (let i = 0; i < turns; i += 1) {
   const topic = topics[i % topics.length];
   if (i % 9 === 4) {
-    add('user', { role: 'user', content: `From the wireless lab master: gate ${i} passed, main moved to a new head.` });
+    const shape = Math.floor(i / 9) % 4;
+    const note = [
+      `From the wireless lab master: gate ${i} passed, main moved to a new head.`,
+      `Another Claude session sent a message:\n<cross-session-message from-name="cloudcli: takeover (Claude)">Release candidate ${i} is built; screens are in the report.</cross-session-message>`,
+      `MASTER to timeline: please rebase on the new deploy branch before the next build (${i}).`,
+      `tick: ${i} helpers idle, nothing owed.`,
+    ][shape];
+    add('user', { role: 'user', content: note });
     assistant([{ type: 'text', text: 'Noted.' }]);
+  }
+  if (i % 31 === 5) {
+    add('user', { role: 'user', content: `<task-notification>\n<task-id>t${i}</task-id>\n<status>completed</status>\n<summary>Agent "Survey" completed</summary>\n</task-notification>` });
+    assistant([{ type: 'text', text: 'The survey agent finished.' }]);
   }
   let text = `Message ${i + 1}: please look at ${topic} again and tell me what changed since the last run.`;
   if (i % 5 === 0) text += ' Also check the logs from last night and list anything that failed, with the time it failed and the exact error.';
-  add('user', { role: 'user', content: text });
+  // A typed message queued behind a note from another chat stays the user's own.
+  add('user', { role: 'user', content: i % 23 === 7 ? `From the merge queue lead: lane ${i} is free.\n\n---\n\n${text}` : text });
   if (i % 3 === 0) {
     const id = toolId();
     assistant([{ type: 'tool_use', id, name: 'Bash', input: { command: `git log --oneline -5 # ${topic}`, description: `Show recent commits for ${topic}` } }]);
