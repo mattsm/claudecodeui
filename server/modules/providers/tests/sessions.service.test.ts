@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import test from 'node:test';
 
 import { closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
-import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import { classifyUserTurn, sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type { BackgroundTaskSummary } from '@/shared/types.js';
@@ -237,6 +238,57 @@ test('user prompts list every user turn with its index in the whole transcript',
     });
   } finally {
     await rm(transcriptDirectory, { recursive: true, force: true });
+  }
+});
+
+test('the endpoint tells the user\'s messages from notes other chats sent, and names the sender', { concurrency: false }, async () => {
+  const transcriptDirectory = await mkdtemp(path.join(os.tmpdir(), 'sessions-service-peer-prompts-'));
+  const sessionId = 'claude-peer-prompts-session';
+  const transcriptPath = path.join(transcriptDirectory, `${sessionId}.jsonl`);
+
+  try {
+    await withIsolatedDatabase(async () => {
+      const rows = [
+        claudeTextRow(sessionId, 'user', 'check the lab', 0),
+        claudeTextRow(sessionId, 'user', 'From the wireless lab master: gate passed.', 1),
+        claudeTextRow(sessionId, 'user', '<cross-session-message from-name="pins helper">Pins are in.</cross-session-message>', 2),
+        claudeTextRow(sessionId, 'user', `From the merge queue lead: lane 7 is free.\n\n---\n\n${'x'.repeat(700)} then my question`, 3),
+        claudeTextRow(sessionId, 'user', '<task-notification>\n<task-id>a1</task-id>', 4),
+      ];
+      await writeFile(transcriptPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+      sessionsDb.createSession(sessionId, 'claude', '/tmp/peer-prompts-project', 'Peer prompts', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:10.000Z', transcriptPath);
+
+      const { prompts } = await sessionsService.listUserPrompts(sessionId);
+      assert.deepEqual(prompts.map((p) => [p.index, p.kind, p.sender ?? null]), [
+        [0, 'own', null],
+        [1, 'peer', 'wireless lab master'],
+        [2, 'peer', 'pins helper'],
+        [3, 'own', null],
+      ]);
+      assert.equal(prompts[1].text, 'gate passed.');
+      assert.equal(prompts[2].text, 'Pins are in.');
+      // A long note in front of a typed message no longer hides the typed part behind the cut.
+      assert.ok(prompts[3].text.startsWith('xxx'));
+      assert.equal(prompts[3].text.length, 600);
+    });
+  } finally {
+    await rm(transcriptDirectory, { recursive: true, force: true });
+  }
+});
+
+test('the server recognises notes from other chats the way the transcript does', () => {
+  // The client test src/modules/chat/tests/peerTurnExamples.test.ts reads the same examples.
+  const { examples } = JSON.parse(readFileSync(path.resolve(process.cwd(), 'shared/peer-turn-examples.json'), 'utf8')) as {
+    examples: Array<{ content: string; kind: 'own' | 'peer'; sender?: string; text: string }>;
+  };
+  assert.ok(examples.length >= 10);
+  for (const example of examples) {
+    const result = classifyUserTurn(example.content);
+    assert.deepEqual(
+      { kind: result.kind, sender: result.sender, text: result.text.trim() },
+      { kind: example.kind, sender: example.sender, text: example.text },
+      example.content,
+    );
   }
 });
 

@@ -51,6 +51,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The rail keeps a view per chat for the life of the page, so every render gets a chat of its own.
+let chatCounter = 0;
+
 const renderTimeline = (listOpen = false) => {
   const scrollContainerRef = createRef<HTMLDivElement>() as { current: HTMLDivElement | null };
   const pane = document.createElement('div');
@@ -60,7 +63,7 @@ const renderTimeline = (listOpen = false) => {
   const view = render(
     <ChatTimeline
       entries={entries}
-      sessionKey="session-a"
+      sessionKey={`chat-${(chatCounter += 1)}`}
       scrollContainerRef={scrollContainerRef as never}
       loadedStartPosition={0}
       listOpen={listOpen}
@@ -96,7 +99,8 @@ test('a wheel up over the whole-conversation rail zooms in, and the page does no
   const event = wheel(track, { deltaY: -200 });
   assert.ok(zoomOf(column) > 1, `zoom ${zoomOf(column)}`);
   assert.equal(event.defaultPrevented, true);
-  assert.ok(Math.abs(stored().railZoom - zoomOf(column)) < 0.01);
+  // The zoom belongs to the chat, not to the browser.
+  assert.equal(stored().railZoom, undefined);
 });
 
 test('a wheel down over the whole-conversation rail leaves it as it is', () => {
@@ -135,7 +139,6 @@ test('the buttons zoom in by two, out by two, and back to the whole conversation
   assert.equal(zoomOf(column), 2);
   fireEvent.click(screen.getByRole('button', { name: 'Show the whole conversation' }));
   assert.equal(zoomOf(column), 1);
-  assert.equal(stored().railZoom, 1);
 });
 
 test('a wheel over the open list scrolls the list, not the rail', () => {
@@ -145,10 +148,10 @@ test('a wheel over the open list scrolls the list, not the rail', () => {
   assert.equal(event.defaultPrevented, false);
 });
 
-test('the stored zoom, list width and text size come back', () => {
+test('the stored list width and text size come back; a zoom an older build stored is ignored', () => {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ railZoom: 4, listWidth: 500, listTextSize: 16 }));
   const { column } = renderTimeline(true);
-  assert.equal(zoomOf(column), 4);
+  assert.equal(zoomOf(column), 1);
   assert.equal(screen.getByTestId('chat-timeline-list').style.width, '500px');
   assert.equal((screen.getByTestId('chat-timeline-list').querySelector('ul') as HTMLElement).style.fontSize, '16px');
 });

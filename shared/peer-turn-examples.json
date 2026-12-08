@@ -1,0 +1,16 @@
+{
+  "about": "User turns and how the chat timeline classifies them. Read by server/modules/providers/tests/sessions.service.test.ts (classifyUserTurn) and src/modules/chat/tests/peerTurnExamples.test.ts (the transcript's fold), so both copies of the rules see the same cases.",
+  "examples": [
+    { "content": "can you check the lab", "kind": "own", "text": "can you check the lab" },
+    { "content": "From the wireless lab master: gate 4 passed, main moved.", "kind": "peer", "sender": "wireless lab master", "text": "gate 4 passed, main moved." },
+    { "content": "From \"cloudcli master\": please rebase.", "kind": "peer", "sender": "cloudcli master", "text": "please rebase." },
+    { "content": "From tests (full stack), 17:00Z: suite green.", "kind": "peer", "sender": "tests (full stack)", "text": "17:00Z: suite green." },
+    { "content": "Another Claude session sent a message:\n<cross-session-message from-name=\"cloudcli: takeover (Claude)\">Release candidate is built.</cross-session-message>", "kind": "peer", "sender": "cloudcli: takeover (Claude)", "text": "Release candidate is built." },
+    { "content": "<cross-session-message from-name=\"pins helper\">Pins are in.</cross-session-message>", "kind": "peer", "sender": "pins helper", "text": "Pins are in." },
+    { "content": "MASTER to timeline: rebase on the new deploy branch.", "kind": "peer", "sender": "MASTER", "text": "MASTER to timeline: rebase on the new deploy branch." },
+    { "content": "tick: 3 helpers idle, nothing owed.", "kind": "peer", "text": "tick: 3 helpers idle, nothing owed." },
+    { "content": "From the merge queue lead: lane 7 is free.\n\n---\n\nplease look at the CI cache again", "kind": "own", "text": "please look at the CI cache again" },
+    { "content": "From the logs: the gate failed at 3 AM, can you look?", "kind": "own", "text": "From the logs: the gate failed at 3 AM, can you look?" },
+    { "content": "From what I saw, the build is fine.", "kind": "own", "text": "From what I saw, the build is fine." }
+  ]
+}
