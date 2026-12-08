@@ -2,7 +2,6 @@ import { memo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { AgentAsksProvider } from '@/modules/agent-asks';
-import { AgentPinsProvider } from '@/modules/agent-pins';
 import { PaletteOpsProvider } from '@/modules/command-palette';
 import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateContext';
 import {
@@ -45,14 +44,12 @@ function ProjectWorkspaceRouteContent() {
       isSessionProcessing={isSessionProcessing}
     >
       <AgentAsksProvider subscribe={subscribe}>
-        <AgentPinsProvider subscribe={subscribe}>
-          <ProjectWorkspaceShell
-            isMobile={isMobile}
-            ws={ws}
-            sendMessage={sendMessage}
-            navigate={navigate}
-          />
-        </AgentPinsProvider>
+        <ProjectWorkspaceShell
+          isMobile={isMobile}
+          ws={ws}
+          sendMessage={sendMessage}
+          navigate={navigate}
+        />
       </AgentAsksProvider>
     </ProjectsStateProvider>
   );

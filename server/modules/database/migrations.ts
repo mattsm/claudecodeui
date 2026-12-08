@@ -2,7 +2,7 @@ import type { Database } from 'better-sqlite3';
 
 import {
   AGENT_ASKS_TABLE_SCHEMA_SQL,
-  AGENT_PINS_TABLE_SCHEMA_SQL,
+  AGENT_CHAT_PINS_TABLE_SCHEMA_SQL,
   APP_CONFIG_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   NOTIFICATION_CHANNEL_ENDPOINTS_TABLE_SCHEMA_SQL,
@@ -51,6 +51,30 @@ const tableExists = (db: Database, tableName: string): boolean =>
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
       .get(tableName)
   );
+
+/**
+ * Creates the per-chat pins table. On first creation, copies the pins of
+ * 1.37.12-local.4's `agent_pins`, each owned by the chat that set it. The old
+ * table stays for a rollback to local.4.
+ */
+const createAgentChatPinsTable = (db: Database): void => {
+  const isNew = !tableExists(db, 'agent_chat_pins');
+  db.exec(AGENT_CHAT_PINS_TABLE_SCHEMA_SQL);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_agent_chat_pins_session ON agent_chat_pins(session_id)');
+  if (!isNew || !tableExists(db, 'agent_pins')) {
+    return;
+  }
+  console.log('Running migration: Copying top bar pins into agent_chat_pins');
+  db.exec(`
+    INSERT OR IGNORE INTO agent_chat_pins
+      (owner_key, pin_key, session_id, provider_session_id, chat_label, project_path,
+       title, detail, state, link, expires_after_minutes, created_at, updated_at)
+    SELECT COALESCE(session_id, 'provider:' || provider_session_id), pin_key, session_id, provider_session_id,
+           chat_label, project_path, title, detail, state, link, expires_after_minutes, created_at, updated_at
+    FROM agent_pins
+    WHERE COALESCE(session_id, provider_session_id) IS NOT NULL
+  `);
+};
 
 const getTableInfo = (db: Database, tableName: string): TableInfoRow[] =>
   db.prepare(`PRAGMA table_info(${tableName})`).all() as TableInfoRow[];
@@ -650,7 +674,7 @@ export const runMigrations = (db: Database) => {
     db.exec(AGENT_ASKS_TABLE_SCHEMA_SQL);
     db.exec('CREATE INDEX IF NOT EXISTS idx_agent_asks_session ON agent_asks(session_id, status)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_agent_asks_status ON agent_asks(status)');
-    db.exec(AGENT_PINS_TABLE_SCHEMA_SQL);
+    createAgentChatPinsTable(db);
 
     db.exec('CREATE INDEX IF NOT EXISTS idx_session_ids_lookup ON sessions(session_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_provider_session_id ON sessions(provider_session_id)');

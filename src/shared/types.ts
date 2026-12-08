@@ -543,14 +543,13 @@ export type OpenAgentAsk = AgentAsk & { sessionTitle: string | null };
 /** Colour of a top bar pin's dot, as the agent set it. */
 export type AgentPinState = 'running' | 'ok' | 'warning' | 'error' | 'idle';
 
-/** A status item an agent pinned to the top bar, such as a running lab. Shared by the pins context and the top bar. */
+/** A status item an agent pinned to its chat's top bar, such as a running lab. Shared by the pins hook and the top bar. */
 export type AgentPin = {
   id: number;
-  /** The agent's own name for the pin; a second pin call with the same key updates it. */
+  /** The agent's own name for the pin, unique in its chat; a second pin call with the same key updates it. */
   key: string;
-  /** The chat that last set the pin; null when unknown or deleted. */
+  /** The chat that owns the pin. */
   sessionId: string | null;
-  sessionTitle: string | null;
   title: string;
   /** One line shown when the pin is opened. */
   detail: string | null;

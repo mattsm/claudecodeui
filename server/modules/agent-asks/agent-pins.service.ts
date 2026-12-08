@@ -2,8 +2,8 @@ import os from 'node:os';
 
 import { readOptionalText, readText, resolveOriginSession } from '@/modules/agent-asks/agent-asks.service.js';
 import type { AgentAskOrigin } from '@/modules/agent-asks/agent-asks.service.js';
-import { agentPinsDb } from '@/modules/database/index.js';
-import type { AgentPinRow, AgentPinState, ListedAgentPinRow } from '@/modules/database/index.js';
+import { agentPinsDb, providerOwnerKey } from '@/modules/database/index.js';
+import type { AgentPinRow, AgentPinState } from '@/modules/database/index.js';
 import { broadcastToConnectedClients } from '@/modules/websocket/index.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -14,16 +14,16 @@ const MAX_DETAIL_LENGTH = 200;
 const MAX_LINK_LENGTH = 2_000;
 const DEFAULT_EXPIRY_MINUTES = 240;
 const MAX_EXPIRY_MINUTES = 7 * 24 * 60;
-/** More pins than this is a runaway agent, not a status bar. */
-const MAX_PINS = 50;
+/** More pins than this in one chat is a runaway agent, not a status bar. */
+const MAX_PINS_PER_CHAT = 50;
 
 /** One pin, as the top bar and the agent tools see it. */
 export type AgentPin = {
   id: number;
+  /** Unique within the chat that owns the pin. */
   key: string;
-  /** The chat that last set the pin; null until it is indexed, or once it is deleted. */
+  /** The chat that owns the pin; null until that chat is indexed. */
   sessionId: string | null;
-  sessionTitle: string | null;
   title: string;
   detail: string | null;
   state: AgentPinState | null;
@@ -40,14 +40,12 @@ function toIsoTime(sqliteTime: string): string {
   return sqliteTime.includes('T') ? sqliteTime : `${sqliteTime.replace(' ', 'T')}Z`;
 }
 
-function toAgentPin(row: AgentPinRow | ListedAgentPinRow): AgentPin {
-  const listed = 'session_exists' in row ? row : null;
+function toAgentPin(row: AgentPinRow): AgentPin {
   const updatedAt = toIsoTime(row.updated_at);
   return {
     id: row.id,
     key: row.pin_key,
-    sessionId: listed && !listed.session_exists ? null : row.session_id,
-    sessionTitle: listed?.session_title ?? null,
+    sessionId: row.session_id,
     title: row.title,
     detail: row.detail,
     state: row.state,
@@ -60,12 +58,16 @@ function toAgentPin(row: AgentPinRow | ListedAgentPinRow): AgentPin {
 }
 
 /** Tells every open client to read the pins again. Like the asks frame, it carries no pin text. */
-function announceChanged(): void {
+function announceChanged(sessionId: string | null): void {
   try {
-    broadcastToConnectedClients(JSON.stringify({ kind: 'agent_pins_changed', timestamp: new Date().toISOString() }));
+    broadcastToConnectedClients(JSON.stringify({
+      kind: 'agent_pins_changed',
+      ...(sessionId ? { sessionId } : {}),
+      timestamp: new Date().toISOString(),
+    }));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error('[AgentPins] Failed to announce a change', { error: message });
+    console.error('[AgentPins] Failed to announce a change', { sessionId, error: message });
   }
 }
 
@@ -128,17 +130,29 @@ function readDetail(value: unknown): string | null {
   return detail ? detail.replace(/\s*\n\s*/g, ' ') : null;
 }
 
-function listPins(): AgentPin[] {
+/** Removes expired pins and adopts pins whose chat is now indexed, announcing the chats that gained some. */
+function tidy(): void {
   agentPinsDb.deleteExpired();
-  agentPinsDb.adoptUnassigned();
-  return agentPinsDb.list().map(toAgentPin);
+  for (const sessionId of agentPinsDb.adoptUnassigned()) {
+    announceChanged(sessionId);
+  }
+}
+
+/** The chat a tool call acts for: its session id, or its provider id until the chat is indexed. */
+function resolveOwner(origin: AgentAskOrigin): { ownerKey: string; sessionId: string | null } {
+  const sessionId = resolveOriginSession(origin);
+  if (sessionId) {
+    return { ownerKey: sessionId, sessionId };
+  }
+  // resolveOriginSession returns null only for a provider session id it has not indexed yet.
+  return { ownerKey: providerOwnerKey(origin.providerSessionId?.trim() ?? ''), sessionId: null };
 }
 
 export const agentPinsService = {
   /**
-   * Creates the pin with this key, or updates it. On an update, a field the
-   * agent leaves out keeps its value; an empty string clears it. The pin moves
-   * to the chat that made the call.
+   * Creates the calling chat's pin with this key, or updates it. On an
+   * update, a field the agent leaves out keeps its value; an empty string
+   * clears it.
    */
   pin(input: {
     key: unknown;
@@ -150,17 +164,18 @@ export const agentPinsService = {
     origin: AgentAskOrigin;
   }): AgentPin {
     const key = readKey(input.key);
-    agentPinsDb.deleteExpired();
-    const existing = agentPinsDb.getByKey(key);
-    if (!existing && agentPinsDb.list().length >= MAX_PINS) {
-      throw new AppError(`There are already ${MAX_PINS} pins. Unpin some first.`, {
+    tidy();
+    const { ownerKey, sessionId } = resolveOwner(input.origin);
+    const existing = agentPinsDb.getByKey(ownerKey, key);
+    if (!existing && agentPinsDb.countForOwner(ownerKey) >= MAX_PINS_PER_CHAT) {
+      throw new AppError(`This chat already has ${MAX_PINS_PER_CHAT} pins. Unpin some first.`, {
         code: 'AGENT_PIN_LIMIT',
         statusCode: 409,
       });
     }
 
-    const sessionId = resolveOriginSession(input.origin);
     const row = agentPinsDb.upsert({
+      ownerKey,
       key,
       sessionId,
       providerSessionId: input.origin.providerSessionId?.trim() || null,
@@ -176,24 +191,32 @@ export const agentPinsService = {
         ? existing?.expires_after_minutes ?? DEFAULT_EXPIRY_MINUTES
         : readExpiry(input.expiresInMinutes),
     });
-    announceChanged();
-    return listPins().find((pin) => pin.id === row.id) ?? toAgentPin(row);
+    announceChanged(sessionId);
+    return toAgentPin(row);
   },
 
-  /** Removes the pin with this key. Any chat may do so: keys are shared, so one chat can clear another's lab. */
-  unpin(keyInput: unknown): { removed: boolean; key: string } {
+  /** Removes the calling chat's pin with this key. */
+  unpin(keyInput: unknown, origin: AgentAskOrigin): { removed: boolean; key: string } {
     const key = readKey(keyInput);
-    const existing = agentPinsDb.getByKey(key);
+    const { ownerKey, sessionId } = resolveOwner(origin);
+    const existing = agentPinsDb.getByKey(ownerKey, key);
     if (existing) {
       agentPinsDb.deleteById(existing.id);
-      announceChanged();
+      announceChanged(sessionId);
     }
     return { removed: Boolean(existing), key };
   },
 
-  /** Every pin, for the top bar and for the agents' list_pins. */
-  list(): AgentPin[] {
-    return listPins();
+  /** The calling chat's pins, for the agents' list_pins. */
+  listForOrigin(origin: AgentAskOrigin): AgentPin[] {
+    tidy();
+    return agentPinsDb.listForOwner(resolveOwner(origin).ownerKey).map(toAgentPin);
+  },
+
+  /** One chat's pins, for the top bar of that chat. */
+  listForSession(sessionId: string): AgentPin[] {
+    tidy();
+    return agentPinsDb.listForOwner(sessionId).map(toAgentPin);
   },
 
   /** Removes a pin by hand from the top bar. */
@@ -206,7 +229,7 @@ export const agentPinsService = {
     if (!removed) {
       throw new AppError(`Pin ${id} was not found.`, { code: 'AGENT_PIN_NOT_FOUND', statusCode: 404 });
     }
-    announceChanged();
+    announceChanged(removed.session_id);
     return toAgentPin(removed);
   },
 };

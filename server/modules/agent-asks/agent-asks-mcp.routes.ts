@@ -66,10 +66,10 @@ router.post(
         })));
         return;
       case 'unpin':
-        res.json(createApiSuccessResponse(agentPinsService.unpin(input.key)));
+        res.json(createApiSuccessResponse(agentPinsService.unpin(input.key, origin)));
         return;
       case 'list_pins':
-        res.json(createApiSuccessResponse(agentPinsService.list()));
+        res.json(createApiSuccessResponse(agentPinsService.listForOrigin(origin)));
         return;
       default:
         throw new AppError(`Unknown tool "${req.params.toolName}".`, {
