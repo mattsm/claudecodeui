@@ -311,3 +311,53 @@ test('a master chat lists the open items of its group, with a way to the chat th
   fireEvent.click(screen.getByRole('button', { name: 'Open the chat to answer' }));
   assert.deepEqual(navigated, ['child-1']);
 });
+
+test('the handle widens the panel by keyboard and drag, keeps the width, and double-click resets it', async () => {
+  // jsdom has no PointerEvent, so the pointer's coordinates would be lost.
+  vi.stubGlobal('PointerEvent', class extends MouseEvent {});
+  setServerAsks([ask(1, 'a')]);
+  const socket = createSocket();
+  render(
+    <AgentAsksProvider subscribe={socket.subscribe}>
+      <div style={{ width: 1400 }}>
+        <AgentAsksPanel sessionId="a" isMobile={false} onClose={() => {}} onNavigateToSession={() => {}} />
+      </div>
+    </AgentAsksProvider>,
+  );
+  await screen.findByText('Question 1');
+  const panel = screen.getByTestId('agent-asks-panel');
+  const handle = screen.getByTestId('agent-asks-panel-resize');
+  assert.equal(panel.style.width, '320px');
+
+  // Left grows the panel; it never gets narrower than the default.
+  fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+  assert.equal(panel.style.width, '336px');
+  fireEvent.keyDown(handle, { key: 'ArrowRight' });
+  fireEvent.keyDown(handle, { key: 'ArrowRight' });
+  assert.equal(panel.style.width, '320px');
+
+  window.localStorage.clear();
+  fireEvent.pointerDown(handle, { clientX: 1000, pointerId: 1 });
+  fireEvent.pointerMove(handle, { clientX: 800, pointerId: 1 });
+  assert.equal(panel.style.width, '520px');
+  assert.equal(window.localStorage.getItem('agent-asks-panel-width'), null);
+  fireEvent.pointerUp(handle, { pointerId: 1 });
+  assert.equal(window.localStorage.getItem('agent-asks-panel-width'), '520');
+
+  fireEvent.doubleClick(handle);
+  assert.equal(panel.style.width, '320px');
+  vi.unstubAllGlobals();
+});
+
+test('a stored width comes back after a reload', async () => {
+  window.localStorage.setItem('agent-asks-panel-width', '600');
+  setServerAsks([ask(1, 'a')]);
+  const socket = createSocket();
+  render(
+    <AgentAsksProvider subscribe={socket.subscribe}>
+      <AgentAsksPanel sessionId="a" isMobile={false} onClose={() => {}} onNavigateToSession={() => {}} />
+    </AgentAsksProvider>,
+  );
+  await screen.findByText('Question 1');
+  assert.equal(screen.getByTestId('agent-asks-panel').style.width, '600px');
+});

@@ -9,7 +9,13 @@ import { useSessionAgentAsks } from '@/modules/agent-asks/hooks/useSessionAgentA
 import { Markdown } from '@/modules/chat';
 import { usePaletteOps } from '@/modules/command-palette';
 import type { AgentAsk } from '@/shared/types';
+import { useResizablePanelWidth } from '@/shared/hooks/useResizablePanelWidth';
 import { cn, formatShortAge } from '@/shared/utils';
+
+const ASKS_PANEL_WIDTH_STORAGE_KEY = 'agent-asks-panel-width';
+/** The panel's old fixed width (w-80), also its smallest. */
+const ASKS_PANEL_MIN_WIDTH_PX = 320;
+const CHAT_MIN_WIDTH_PX = 480;
 
 type AgentAsksPanelProps = {
   sessionId: string;
@@ -196,6 +202,13 @@ export default function AgentAsksPanel({ sessionId, sessionTitle, isMobile, onCl
   // Items whose chat the server cannot find (not indexed yet, or deleted): shown so they can be dismissed.
   const unmatchedAsks = useMemo(() => allOpenAsks.filter((ask) => ask.sessionId === null), [allOpenAsks]);
 
+  const { width, panelRef, maxWidthStyle, handleProps } = useResizablePanelWidth({
+    storageKey: ASKS_PANEL_WIDTH_STORAGE_KEY,
+    defaultWidth: ASKS_PANEL_MIN_WIDTH_PX,
+    minWidth: ASKS_PANEL_MIN_WIDTH_PX,
+    minRestWidth: CHAT_MIN_WIDTH_PX,
+  });
+
   const handleResolve = useCallback(async (
     ask: AgentAsk,
     action: 'answer' | 'ack' | 'dismiss',
@@ -209,13 +222,29 @@ export default function AgentAsksPanel({ sessionId, sessionTitle, isMobile, onCl
 
   return (
     <aside
+      ref={panelRef}
       data-testid="agent-asks-panel"
       aria-label={t('agentAsks.title', 'Waiting on you')}
+      style={isMobile ? undefined : { width, maxWidth: maxWidthStyle }}
       className={cn(
-        'flex h-full flex-col bg-background',
-        isMobile ? 'absolute inset-0 z-30' : 'w-80 flex-shrink-0 border-l border-border/60',
+        'relative flex h-full flex-col bg-background',
+        isMobile ? 'absolute inset-0 z-30' : 'flex-shrink-0 border-l border-border/60',
       )}
     >
+      {!isMobile && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('agentAsks.resize', 'Drag to resize the panel')}
+          aria-valuenow={width}
+          aria-valuemin={ASKS_PANEL_MIN_WIDTH_PX}
+          title={t('agentAsks.resize', 'Drag to resize the panel')}
+          tabIndex={0}
+          data-testid="agent-asks-panel-resize"
+          {...handleProps}
+          className="absolute inset-y-0 -left-1 z-10 w-2 cursor-ew-resize touch-none transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none active:bg-primary/40"
+        />
+      )}
       <header className="flex flex-shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2">
         <CircleHelp className="h-4 w-4 text-amber-600 dark:text-amber-400" />
         <h2 className="text-sm font-medium text-foreground">{t('agentAsks.title', 'Waiting on you')}</h2>
