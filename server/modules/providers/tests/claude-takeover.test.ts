@@ -418,6 +418,29 @@ test('a released process that still runs is taken over, not left for the holder 
   });
 });
 
+test('Stop on a taken-over released process ends it without waiting for an interrupt answer', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('linger turn', { sessionId: 'app-released-stop', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await waitFor(async () => (await listHeldProcesses(socket)).processes[0]?.meta.turnActive === false);
+    first.process()?.stdin.end();
+    await waitFor(async () => (await listHeldProcesses(socket)).processes[0]?.stdinEnded === true);
+    await dieLikeAServer(first, firstRun);
+
+    const [held] = await listHeldClaudeSessions();
+    const bridge = createBridge(cli, dir);
+    // A CLI whose stdin is closed never answers an interrupt.
+    const createQuery: NonNullable<ProviderRuntimeContext['createQuery']> = (args) =>
+      Object.assign(bridge.createQuery(args), { interrupt: () => new Promise<void>(() => {}) });
+    const run = adoptHeldClaudeSession(held, createWriter().writer as never, createContext(createQuery));
+    await waitFor(() => bridge.process() !== null);
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal(await abortClaudeSDKSession('app-released-stop'), true);
+    await run;
+    await waitFor(async () => (await listHeldProcesses(socket)).processes.length === 0);
+  });
+});
+
 test('a released process that has exited is not taken over', async () => {
   await withHolder(async ({ dir, socket, cli }) => {
     const first = createBridge(cli, dir);

@@ -2545,8 +2545,9 @@ async function queryClaudeSDK(
       if (adopting.stdinEnded) {
         // The earlier server had closed its stdin, but the CLI still runs its
         // work and turns of its own. Nothing can be written to it any more;
-        // the run shows its output and ends when it exits.
-        releasePromptStream('adopted_released');
+        // the run shows its output and ends when it exits. Through the entry,
+        // so steering, delivery and Stop know.
+        (entry?.releaseInput ?? releasePromptStream)('adopted_released');
       } else if (turnCompleteSent) {
         // The turn had ended; the process was held for its background work.
         heldForBackgroundWork = true;
@@ -3089,12 +3090,16 @@ async function abortClaudeSDKSession(sessionId: string) {
     // terminal complete (the abort handler sends the aborted one).
     abortedInstances.add(session.instance);
 
-    // A session held open after its turn has nothing to interrupt; Stop there
-    // means its background work.
-    stopOutstandingTasks(sessionId, session.instance);
+    if (!session.inputReleased) {
+      // A session held open after its turn has nothing to interrupt; Stop there
+      // means its background work.
+      stopOutstandingTasks(sessionId, session.instance);
 
-    // Call interrupt() on the query instance
-    await session.instance.interrupt();
+      // Call interrupt() on the query instance
+      await session.instance.interrupt();
+    }
+    // With stdin closed neither request can reach the CLI, and the interrupt
+    // would wait for an answer that never comes: the close below ends it.
 
     // Release the held stdin stream; without this the CLI stays up for the rest
     // of the post-turn hold even though the user cancelled.
