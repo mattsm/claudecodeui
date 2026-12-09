@@ -79,7 +79,7 @@ type ActiveSession = {
   startTime: number;
   status: 'active' | 'aborted';
   writer: ClaudeRuntimeWriter | null;
-  releaseInput: (() => void) | null;
+  releaseInput: ((reason?: InputReleaseReason) => void) | null;
   // Set the moment `releaseInput` actually runs (idle ceiling, or the turn
   // ending with no background work left). A native side question writes
   // into that same stdin, and the SDK drops a write after it has been
@@ -165,6 +165,39 @@ const finishedInstances = new WeakSet<ClaudeQuery>();
 // long to exit on its own before it is killed.
 const ABORTED_PROCESS_GRACE_MS = 5 * 1000;
 const SUPERSEDED_PROCESS_GRACE_MS = 30 * 1000;
+
+/**
+ * Why a run closed its CLI's stdin, as logged in the `input_released` record.
+ * After that the run cannot write to the process any more; a CLI that still
+ * has work going keeps running, and a later server only takes it over as a
+ * released process.
+ */
+type InputReleaseReason =
+  | 'turn_end'
+  | 'task_stopped'
+  | 'idle'
+  | 'hard_ceiling'
+  | 'superseded'
+  | 'aborted'
+  | 'adopted_released'
+  | 'run_end';
+
+// Task ids this server asked the CLI to stop, per process. Only such a stop
+// ends with no turn of the CLI's own after it: a task the CLI ends itself (its
+// time limit) gets a turn that reports it.
+const requestedTaskStops = new WeakMap<object, Set<string>>();
+
+function noteRequestedTaskStop(instance: unknown, taskId: string): void {
+  if (!instance || typeof instance !== 'object') {
+    return;
+  }
+  let ids = requestedTaskStops.get(instance);
+  if (!ids) {
+    ids = new Set();
+    requestedTaskStops.set(instance, ids);
+  }
+  ids.add(taskId);
+}
 
 /** Kills a released process that has not exited after `graceMs`. */
 function closeIfStillRunning(instance: ClaudeQuery | null | undefined, graceMs: number): void {
@@ -263,8 +296,9 @@ export const CLI_BG_HARD_CEILING_MS = (() => {
  * Silence is not the same as idle: a Workflow's agents can work for longer than
  * the silence ceiling without the parent session's stream carrying anything, and
  * releasing then let the CLI kill them on the spot (its own ceiling had long
- * passed). While the tracker still lists outstanding tasks the hold is kept, up
- * to the hard ceiling.
+ * passed). A watcher shell can also wait for hours before it reports. While the
+ * tracker still lists outstanding tasks the hold is kept, up to the hard
+ * ceiling counted from `heldSinceMs`: the work's last sign of life.
  *
  */
 export function shouldReleaseOnSilence({ outstanding, heldSinceMs, nowMs, hardCeilingMs }: {
@@ -882,14 +916,14 @@ export function mapCliOptionsToSDK(options: AnyRecord = {}) {
  * @param {string} sessionId - Session identifier
  * @param {Object} queryInstance - SDK query instance
  * @param {Object} writer - WebSocket writer for reconnect support
- * @param {Function} releaseInput - Closes the held stdin stream so the CLI can exit
+ * @param {Function} releaseInput - Closes the held stdin stream so the CLI can exit; takes the reason it logs
  * @param {Function} steerInput - Pushes a user message into the running turn
  */
 function addSession(
   sessionId: string,
   queryInstance: ClaudeQuery,
   writer: ClaudeRuntimeWriter | null = null,
-  releaseInput: (() => void) | null = null,
+  releaseInput: ((reason?: InputReleaseReason) => void) | null = null,
   steerInput: SteerInput | null = null,
 ) {
   const existing = activeSessions.get(sessionId);
@@ -909,7 +943,7 @@ function addSession(
       .catch((error) => {
         console.error(`Error interrupting superseded run for session ${sessionId}:`, error?.message || error);
       });
-    existing.releaseInput?.();
+    existing.releaseInput?.('superseded');
     closeIfStillRunning(existing.instance, SUPERSEDED_PROCESS_GRACE_MS);
     // Whatever the superseded process had outstanding dies with it and will
     // never report, so the new run starts from an empty task set.
@@ -943,9 +977,9 @@ function addSession(
   // Re-registered mid-run once the provider session id lands; keep the closer.
   const effectiveReleaseInput = releaseInput || carried?.releaseInput || null;
   sessionEntry.releaseInput = effectiveReleaseInput
-    ? () => {
+    ? (reason?: InputReleaseReason) => {
       sessionEntry.inputReleased = true;
-      effectiveReleaseInput();
+      effectiveReleaseInput(reason);
     }
     : null;
   activeSessions.set(sessionId, sessionEntry);
@@ -977,7 +1011,7 @@ function releaseHeldSession(sessionId: string) {
     return;
   }
   stopOutstandingTasks(sessionId, held.instance);
-  held.releaseInput?.();
+  held.releaseInput?.('superseded');
   closeIfStillRunning(held.instance, SUPERSEDED_PROCESS_GRACE_MS);
 }
 
@@ -991,6 +1025,7 @@ function stopOutstandingTasks(sessionId: string, instance: ClaudeQuery | null | 
     // next: the process is on its way out either way. Guard the synchronous
     // call too, so a failing stop can never skip the release after it.
     try {
+      noteRequestedTaskStop(instance, task.taskId);
       Promise.resolve(instance?.stopTask?.(task.taskId)).catch(() => {});
     } catch {
       // Same as a rejected stop.
@@ -1797,7 +1832,25 @@ async function queryClaudeSDK(
 
   // Closes the held stdin stream so the CLI can wind down. Replaced once the
   // stream exists; the finally block calls it no matter how the run ends.
-  let releasePromptStream: () => void = () => {};
+  let releasePromptStream: (reason?: InputReleaseReason) => void = () => {};
+  // When and why this run closed the CLI's stdin. A CLI with work still going
+  // runs on after that, and no later server can write to it.
+  let inputReleasedAt: number | null = null;
+  let inputReleaseReason: InputReleaseReason | null = null;
+  const logInputReleased = (reason: InputReleaseReason) => {
+    if (inputReleasedAt !== null) {
+      return;
+    }
+    inputReleasedAt = Date.now();
+    inputReleaseReason = reason;
+    logRunLifecycle('input_released', {
+      runId,
+      sessionKey: sessionKey(),
+      providerSessionId: capturedSessionId || null,
+      userId: ws?.userId || null,
+      reason,
+    });
+  };
   // Writes one more message to the held stdin stream (steering). Replaced
   // once the stream exists; refuses until then and after the release.
   let pushPromptMessage: (message: unknown) => boolean = () => false;
@@ -1814,6 +1867,22 @@ async function queryClaudeSDK(
   // is no run of its own, so its end is logged from this count.
   const deliveredTurnIds = new Set<string>();
   let deliveredTurnsRead = 0;
+  // The uuid this run's own prompt is sent with, until the CLI echoes it. A
+  // CLI resumed after its previous process left background shells first runs
+  // a turn of its own that reports them as stopped (`num_turns` 0), and that
+  // turn's `result` comes before the echo: it does not end this run's turn.
+  // Expected for the real CLI; a scripted stream that never echoes the prompt
+  // turns it on with such a `result`.
+  let promptEchoPending: string | null = null;
+  let promptEchoExpected = false;
+  // Input written to stdin that the CLI has not read yet.
+  const unreadInput = () => pendingSteerIds.size > 0 || (promptEchoPending !== null && promptEchoExpected);
+  // Between a main-thread `system/init` and its `result`: the CLI is in a
+  // turn, whether this run asked for it or the CLI started it itself.
+  let cliTurnInProgress = true;
+  // The last time the held work said anything (any `task_*` event). The hard
+  // ceiling counts from here, so work that keeps reporting is never cut.
+  let lastSignOfLifeAt = 0;
   let steerFollowUpTimer: ReturnType<typeof setTimeout> | null = null;
   let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   // Ends a hold at the hard ceiling even while the work keeps reporting,
@@ -1873,6 +1942,11 @@ async function queryClaudeSDK(
     for (const id of readStringList(adopting.meta.deliveredTurnIds) ?? []) {
       deliveredTurnIds.add(id);
     }
+    if (typeof adopting.meta.promptEchoPending === 'string' && adopting.meta.promptEchoPending) {
+      promptEchoPending = adopting.meta.promptEchoPending;
+      promptEchoExpected = true;
+    }
+    cliTurnInProgress = adopting.meta.turnActive === true;
   }
 
   // When the run began waiting for the follow-up turn of unread steered
@@ -1895,6 +1969,8 @@ async function queryClaudeSDK(
       sawTaskEventThisTurn,
       pendingSteerIds: Array.from(pendingSteerIds),
       deliveredTurnIds: Array.from(deliveredTurnIds),
+      promptEchoPending: promptEchoExpected ? promptEchoPending : null,
+      lastSignOfLifeAt: heldForBackgroundWork ? lastSignOfLifeAt : null,
       steerFollowUpSince,
       // Grows when a prompt is answered with "always allow".
       allowedTools: resolvedSdkOptions?.allowedTools ?? null,
@@ -1937,11 +2013,14 @@ async function queryClaudeSDK(
   // the ceiling's own call must not defer again on top of itself — a side
   // question the CLI never answers would otherwise hold the process (and its
   // MCP servers) forever, so the ceiling forces the release through instead.
-  const maybeReleasePromptStream = (isIdleCeiling = false) => {
+  const maybeReleasePromptStream = (
+    isIdleCeiling = false,
+    reason: InputReleaseReason = isIdleCeiling ? 'idle' : 'turn_end',
+  ) => {
     // A message written to stdin that the CLI has not echoed yet is lost when
     // stdin closes under it. The turn that reads it ends with a `result`,
     // which comes back here; the idle ceiling still forces the release.
-    if (pendingSteerIds.size > 0 && !isIdleCeiling) {
+    if (unreadInput() && !isIdleCeiling) {
       scheduleRelease();
       return;
     }
@@ -1958,13 +2037,27 @@ async function queryClaudeSDK(
     if (entry) {
       entry.releaseDeferred = false;
       if (entry.releaseInput) {
-        entry.releaseInput();
+        entry.releaseInput(reason);
       } else {
-        releasePromptStream();
+        releasePromptStream(reason);
       }
     } else {
-      releasePromptStream();
+      releasePromptStream(reason);
     }
+  };
+
+  // Lets go of a process held for work that stopped reporting: stops that
+  // work first, while stdin is still open, then closes stdin, then kills the
+  // CLI if it does not exit. Closing stdin alone leaves a CLI with work going
+  // running on, where no server can write to it or take it over.
+  const endHeldProcess = (reason: InputReleaseReason) => {
+    const key = sessionKey();
+    if (key && queryInstance && getSession(key)?.instance === queryInstance) {
+      stopOutstandingTasks(key, queryInstance);
+    }
+    heldForBackgroundWork = false;
+    maybeReleasePromptStream(true, reason);
+    closeIfStillRunning(queryInstance, SUPERSEDED_PROCESS_GRACE_MS);
   };
 
   // Arms (or re-arms) the idle countdown that eventually closes stdin.
@@ -1975,23 +2068,31 @@ async function queryClaudeSDK(
     }
     idleReleaseTimer = setTimeout(() => {
       idleReleaseTimer = null;
+      const outstanding = Boolean(sessionKey()) && backgroundWork.hasOutstanding(sessionKey());
       if (!shouldReleaseOnSilence({
-        outstanding: Boolean(sessionKey()) && backgroundWork.hasOutstanding(sessionKey()),
-        heldSinceMs: holdStartedAt,
+        outstanding,
+        heldSinceMs: lastSignOfLifeAt || holdStartedAt,
         nowMs: Date.now(),
         hardCeilingMs: CLI_BG_HARD_CEILING_MS,
       })) {
         scheduleRelease();
         return;
       }
-      maybeReleasePromptStream(true);
+      if (outstanding) {
+        endHeldProcess('hard_ceiling');
+        return;
+      }
+      maybeReleasePromptStream(true, 'idle');
+      closeIfStillRunning(queryInstance, SUPERSEDED_PROCESS_GRACE_MS);
     }, BG_WAIT_CEILING_MS);
     // Never let the hold keep the server process alive on its own.
     idleReleaseTimer?.unref?.();
   };
 
-  // Ends a hold that began at `startedAt` once the hard ceiling has passed,
-  // even while the work keeps reporting and resetting the silence timer.
+  // Ends a hold once the held work has said nothing (no `task_*` event) for
+  // the hard ceiling, counted from `startedAt`, the last sign of life. Each
+  // new sign of life arms it again, so work that keeps reporting is never
+  // cut; other messages only reset the silence timer.
   const armHardCeiling = (startedAt: number) => {
     if (hardCeilingTimer) {
       clearTimeout(hardCeilingTimer);
@@ -2002,8 +2103,8 @@ async function queryClaudeSDK(
     }
     hardCeilingTimer = setTimeout(() => {
       hardCeilingTimer = null;
-      if (heldForBackgroundWork && holdStartedAt === startedAt) {
-        maybeReleasePromptStream(true);
+      if (heldForBackgroundWork && lastSignOfLifeAt === startedAt) {
+        endHeldProcess('hard_ceiling');
       }
     }, Math.max(0, startedAt + CLI_BG_HARD_CEILING_MS - Date.now()));
     hardCeilingTimer.unref?.();
@@ -2140,6 +2241,12 @@ async function queryClaudeSDK(
     // `result`. The message list is reusable, but each query attempt needs its
     // own stream because an async generator cannot be replayed once consumed.
     const promptMessages = adopting ? [] : await buildPromptMessages(command, options.images, options.files, options.cwd);
+    if (promptMessages.length > 0) {
+      promptEchoPending = crypto.randomUUID();
+      (promptMessages[promptMessages.length - 1] as AnyRecord).uuid = promptEchoPending;
+      // The real CLI echoes every message it reads (`replay-user-messages`).
+      promptEchoExpected = !context.createQuery;
+    }
 
     // Forward the CLI child's stderr into the service log; see the limits
     // documented at CLI_STDERR_MAX_LINE_CHARS above.
@@ -2396,7 +2503,11 @@ async function queryClaudeSDK(
     // stream to drive the hold logic below without a CLI process).
     const createQuery = context.createQuery ?? query;
     let heldPrompt = createHeldPromptStream(promptMessages);
-    releasePromptStream = heldPrompt.release;
+    const releaseHeldPrompt = (reason: InputReleaseReason = 'run_end') => {
+      logInputReleased(reason);
+      heldPrompt.release();
+    };
+    releasePromptStream = releaseHeldPrompt;
     pushPromptMessage = heldPrompt.push;
     try {
       queryInstance = createQuery({
@@ -2411,7 +2522,6 @@ async function queryClaudeSDK(
       // Discard the abandoned stream and build a fresh one for the retry.
       heldPrompt.release();
       heldPrompt = createHeldPromptStream(promptMessages);
-      releasePromptStream = heldPrompt.release;
       pushPromptMessage = heldPrompt.push;
       queryInstance = createQuery({
         prompt: heldPrompt.stream as AsyncIterable<SDKUserMessage>,
@@ -2432,11 +2542,17 @@ async function queryClaudeSDK(
         entry.startTime = adopting.startedAt;
       }
       backgroundWork.restore(sessionKey()!, Array.isArray(adopting.meta.tasks) ? adopting.meta.tasks : []);
-      if (turnCompleteSent) {
+      if (adopting.stdinEnded) {
+        // The earlier server had closed its stdin, but the CLI still runs its
+        // work and turns of its own. Nothing can be written to it any more;
+        // the run shows its output and ends when it exits.
+        releasePromptStream('adopted_released');
+      } else if (turnCompleteSent) {
         // The turn had ended; the process was held for its background work.
         heldForBackgroundWork = true;
         holdStartedAt = typeof adopting.meta.heldSince === 'number' ? adopting.meta.heldSince : Date.now();
-        armHardCeiling(holdStartedAt);
+        lastSignOfLifeAt = typeof adopting.meta.lastSignOfLifeAt === 'number' ? adopting.meta.lastSignOfLifeAt : holdStartedAt;
+        armHardCeiling(lastSignOfLifeAt);
         scheduleRelease();
       }
     }
@@ -2495,7 +2611,8 @@ async function queryClaudeSDK(
       if (holdForTurn) {
         if (!heldForBackgroundWork) {
           holdStartedAt = Date.now();
-          armHardCeiling(holdStartedAt);
+          lastSignOfLifeAt = holdStartedAt;
+          armHardCeiling(lastSignOfLifeAt);
         }
         heldForBackgroundWork = true;
         scheduleRelease();
@@ -2523,15 +2640,16 @@ async function queryClaudeSDK(
       steerFollowUpTimer = setTimeout(() => {
         steerFollowUpTimer = null;
         steerFollowUpSince = null;
-        console.warn(`[Claude SDK] Steered message(s) never started a follow-up turn for session ${sessionKey()}; ending the run.`);
+        console.warn(`[Claude SDK] Unread input never started a follow-up turn for session ${sessionKey()}; ending the run.`);
         pendingSteerIds.clear();
+        promptEchoPending = null;
         settleTurnResult();
       }, Math.max(0, since + STEER_FOLLOW_UP_GRACE_MS - Date.now()));
       steerFollowUpTimer.unref?.();
     };
 
     // The earlier server was waiting for that follow-up turn; wait out the rest.
-    if (adopting && typeof adopting.meta.steerFollowUpSince === 'number' && pendingSteerIds.size > 0) {
+    if (adopting && typeof adopting.meta.steerFollowUpSince === 'number' && unreadInput()) {
       awaitSteerFollowUp(adopting.meta.steerFollowUpSince);
     }
 
@@ -2583,6 +2701,15 @@ async function queryClaudeSDK(
         // session_id already captured
       }
 
+      if (message.type === 'system' && message.subtype === 'init' && !message.parent_tool_use_id) {
+        cliTurnInProgress = true;
+        if (inputReleasedAt !== null) {
+          console.warn(`[Claude SDK] Released CLI process started a turn of its own for session ${sessionKey()}`
+            + ` (stdin closed ${Math.round((Date.now() - inputReleasedAt) / 1000)} s ago: ${inputReleaseReason});`
+            + ' nothing can be written to it, and only a server that takes over released processes keeps it at a restart.');
+        }
+      }
+
       // The follow-up turn for unread steered messages has started; its own
       // `result` ends the run.
       if (steerFollowUpTimer && message.type === 'system' && message.subtype === 'init') {
@@ -2595,6 +2722,14 @@ async function queryClaudeSDK(
       if (message.type === 'user' && message.isReplay === true) {
         const echoedId = typeof message.uuid === 'string' ? message.uuid : '';
         pendingSteerIds.delete(echoedId);
+        if (echoedId && echoedId === promptEchoPending) {
+          promptEchoPending = null;
+          if (steerFollowUpTimer && !unreadInput()) {
+            clearTimeout(steerFollowUpTimer);
+            steerFollowUpTimer = null;
+            steerFollowUpSince = null;
+          }
+        }
         if (deliveredTurnIds.delete(echoedId)) {
           deliveredTurnsRead += 1;
         }
@@ -2683,6 +2818,12 @@ async function queryClaudeSDK(
       if (message.type === 'system' && message.subtype === 'task_started') {
         sawTaskEventThisTurn = true;
       }
+      if (message.type === 'system' && typeof message.subtype === 'string' && message.subtype.startsWith('task_')) {
+        lastSignOfLifeAt = Date.now();
+        if (heldForBackgroundWork) {
+          armHardCeiling(lastSignOfLifeAt);
+        }
+      }
       // The tracker is keyed by session. A process that was stopped, or that a
       // newer run replaced, can still report a task, and that task must not
       // hold the run that has the session now.
@@ -2690,21 +2831,27 @@ async function queryClaudeSDK(
         backgroundWork.apply(sessionKey()!, message);
       }
 
-      // A task the user stopped gets no follow-up turn from the CLI — only its
-      // `stopped` notification — so when that was the last outstanding task
-      // nothing will ever push the `result` the release below waits for, and
-      // the process would sit until the idle ceiling. Release it here. A
-      // completed task is different: the CLI relays its result in a turn of
-      // its own, which closing stdin now would cut short.
+      // A task this server stopped (Stop) gets no follow-up turn from the CLI
+      // — only its `stopped` notification — so when that was the last
+      // outstanding task nothing will ever push the `result` the release
+      // below waits for, and the process would sit until the idle ceiling.
+      // Release it here, but only between turns. A task the CLI ended itself
+      // (its time limit) does get a turn that reports it, and so does a
+      // completed one; a stop made during a turn is settled by that turn's
+      // `result`. Closing stdin then would leave that turn running on a
+      // process nothing can write to.
       if (
         heldForBackgroundWork
+        && !cliTurnInProgress
         && message.type === 'system'
         && message.subtype === 'task_notification'
         && message.status === 'stopped'
+        && typeof message.task_id === 'string'
+        && requestedTaskStops.get(queryInstance)?.has(message.task_id)
         && !backgroundWork.hasOutstanding(sessionKey()!)
       ) {
         heldForBackgroundWork = false;
-        maybeReleasePromptStream();
+        maybeReleasePromptStream(false, 'task_stopped');
       }
 
       if (message.type === 'result') {
@@ -2722,7 +2869,15 @@ async function queryClaudeSDK(
           });
           deliveredTurnsRead = 0;
         }
-        if (pendingSteerIds.size > 0 && !abortPending) {
+        cliTurnInProgress = false;
+        if (promptEchoPending !== null && !abortPending && message.num_turns === 0 && !promptEchoExpected) {
+          // A turn of the CLI's own before this run's prompt (see promptEchoPending).
+          promptEchoExpected = true;
+        }
+        if (promptEchoPending !== null && promptEchoExpected && !abortPending) {
+          console.log(`[Claude SDK] A turn ended before the CLI read this run's prompt for session ${sessionKey()}; waiting for the prompt's turn.`);
+        }
+        if (unreadInput() && !abortPending) {
           // The turn ended before Claude reached a tool-call boundary, so the
           // steered messages it never read are still queued in the CLI, which
           // runs them as a follow-up turn on this same process. The run is not
@@ -2943,7 +3098,7 @@ async function abortClaudeSDKSession(sessionId: string) {
 
     // Release the held stdin stream; without this the CLI stays up for the rest
     // of the post-turn hold even though the user cancelled.
-    session.releaseInput?.();
+    session.releaseInput?.('aborted');
     closeIfStillRunning(session.instance, ABORTED_PROCESS_GRACE_MS);
 
     // Update session status
@@ -3072,6 +3227,7 @@ async function runClaudeSDKTaskStop(sessionId: string, taskId: string, confirmMs
   let answered = false;
   let failed = false;
   let failure: unknown;
+  noteRequestedTaskStop(session.instance, taskId);
   stopTask.call(session.instance, taskId).then(
     () => { answered = true; },
     (error: unknown) => { answered = true; failed = true; failure = error; },
@@ -3277,7 +3433,7 @@ async function askSideQuestion(
         entry.pendingNativeSideQuestions = Math.max(0, (entry.pendingNativeSideQuestions || 0) - 1);
         if (entry.pendingNativeSideQuestions === 0 && entry.releaseDeferred) {
           entry.releaseDeferred = false;
-          entry.releaseInput?.();
+          entry.releaseInput?.('turn_end');
         }
       }
     }
@@ -3290,10 +3446,19 @@ async function askSideQuestion(
 }
 
 /**
+ * Read by the deployment's resume-chats.mjs in a release's built code: a
+ * release that has it takes over released processes that still run, so the
+ * switch does not wake those chats.
+ */
+export const ADOPTS_RELEASED_HELD_PROCESSES = true;
+
+/**
  * Chats whose Claude process an earlier server left running in the holder,
  * ready for `adoptHeldClaudeSession`. Empty when the holder is off. Skips a
- * process this server already talks to, and one whose input was closed: that
- * one was let go and is only winding down.
+ * process this server already talks to. A process whose input was closed
+ * (released) is still taken over while it runs: a CLI with background work
+ * goes on after its stdin closes, and the holder would kill it soon after
+ * the restart if no server attached.
  */
 async function listHeldClaudeSessions(): Promise<HeldChatSession[]> {
   const socketPath = readHolderSocketPath();
@@ -3307,7 +3472,11 @@ async function listHeldClaudeSessions(): Promise<HeldChatSession[]> {
     if (meta.provider !== 'claude' || typeof meta.appSessionId !== 'string' || !meta.appSessionId) {
       continue;
     }
-    if (ownedHeldProcessIds.has(entry.id) || entry.stdinEnded) {
+    if (ownedHeldProcessIds.has(entry.id)) {
+      continue;
+    }
+    // Released and ended: it was let go and has nothing left to run.
+    if (entry.stdinEnded && entry.exited) {
       continue;
     }
     // Ended with nothing left to show: there is no turn to finish.

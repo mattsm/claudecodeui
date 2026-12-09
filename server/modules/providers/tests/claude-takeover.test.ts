@@ -40,6 +40,8 @@ const MESSAGE_ID = '6f1e2d3c-4b5a-4c6d-8e7f-9a0b1c2d3e4f';
 const FAKE_CLI = `
 const out = (message) => process.stdout.write(JSON.stringify({ session_id: '${NATIVE_ID}', ...message }) + '\\n');
 let buffered = '';
+// Set by 'linger turn': a background shell keeps the CLI up after stdin ends.
+let lingering = false;
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   buffered += chunk;
@@ -82,13 +84,31 @@ process.stdin.on('data', (chunk) => {
         out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'gap text' }] } });
         out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
       }, Number(process.env.GAP_MS));
+    } else if (text === 'linger turn') {
+      lingering = true;
+      out({ type: 'system', subtype: 'init' });
+      out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 'tu3', name: 'Bash', input: { command: 'sleep 600', run_in_background: true } },
+      ] } });
+      out({ type: 'system', subtype: 'task_started', task_id: 't3', tool_use_id: 'tu3', task_type: 'local_bash', description: 'watch' });
+      out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
     } else if (text === 'hello again') {
       out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'answer' }] } });
       out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
     }
   }
 });
-process.stdin.on('end', () => process.exit(0));
+process.stdin.on('end', () => {
+  if (!lingering) process.exit(0);
+  // The shell finishes later, and the CLI runs a turn of its own about it.
+  setTimeout(() => {
+    out({ type: 'system', subtype: 'task_notification', task_id: 't3', tool_use_id: 'tu3', status: 'completed', summary: 'done' });
+    out({ type: 'system', subtype: 'init' });
+    out({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'late turn' }] } });
+    out({ type: 'result', subtype: 'success', result: 'ok', duration_ms: 1, num_turns: 1 });
+    process.exit(0);
+  }, Number(process.env.GAP_MS) * 2);
+});
 setInterval(() => {}, 1000);
 `;
 
@@ -367,5 +387,46 @@ test('a new turn ends a held process for the same chat that no server took over'
     const secondRun = queryClaudeSDK('hello again', { sessionId: 'app-stale', cwd: dir }, createWriter().writer as never, createContext(second.createQuery));
     await waitFor(async () => (await listHeldProcesses(socket)).processes.find((entry) => entry.id === stale.id)?.exited?.signal === 'SIGTERM');
     await secondRun;
+  });
+});
+
+test('a released process that still runs is taken over, not left for the holder to kill', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('linger turn', { sessionId: 'app-released', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await waitFor(async () => {
+      const [entry] = (await listHeldProcesses(socket)).processes;
+      return entry?.meta.turnActive === false && Array.isArray(entry.meta.tasks) && entry.meta.tasks.length === 1;
+    });
+    // The first server closes stdin while the shell still runs, then dies.
+    first.process()?.stdin.end();
+    await waitFor(async () => (await listHeldProcesses(socket)).processes[0]?.stdinEnded === true);
+    await dieLikeAServer(first, firstRun);
+
+    const held = await listHeldClaudeSessions();
+    assert.equal(held.length, 1, 'the released process is offered for takeover');
+    assert.equal(held[0].appSessionId, 'app-released');
+    assert.equal(held[0].process.stdinEnded, true);
+
+    const { writer, run } = await takeOver(cli, dir);
+    // Its later turn reaches the new server, and the run ends when it exits.
+    await waitFor(() => sentText(writer.sent, 'late turn'));
+    await run;
+    await waitFor(async () => (await listHeldProcesses(socket)).processes.length === 0);
+    // Nothing can be written to it: a message is not delivered there.
+    assert.equal(await deliverToHeldClaudeSDKSession('app-released', 'hello again', { messageId: MESSAGE_ID }), false);
+  });
+});
+
+test('a released process that has exited is not taken over', async () => {
+  await withHolder(async ({ dir, socket, cli }) => {
+    const first = createBridge(cli, dir);
+    const firstRun = queryClaudeSDK('hello again', { sessionId: 'app-released-done', cwd: dir }, createWriter().writer as never, createContext(first.createQuery));
+    await firstRun;
+    await waitFor(async () => {
+      const entries = (await listHeldProcesses(socket)).processes;
+      return entries.length === 0 || Boolean(entries[0]?.exited);
+    });
+    assert.deepEqual(await listHeldClaudeSessions(), []);
   });
 });

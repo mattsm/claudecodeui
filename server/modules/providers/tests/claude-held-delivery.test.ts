@@ -244,7 +244,10 @@ test('a held delivery is refused while the turn is still in progress', async () 
     script.emit(echo(MESSAGE_ID, 'steered'));
     script.emit(result());
     await waitFor(() => completes(sent).length === 1);
+    // The CLI ended the task itself, so it runs a turn that reports it.
     script.emit(taskNotification('t1', 'toolu_timer', 'stopped'));
+    script.emit(init());
+    script.emit(result());
     await waitFor(() => script.released());
   });
 });

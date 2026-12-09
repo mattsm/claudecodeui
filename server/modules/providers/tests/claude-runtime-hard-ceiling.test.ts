@@ -7,16 +7,18 @@ import test from 'node:test';
 import type { NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
 
 /**
- * The hard ceiling ends a hold even while the held work keeps reporting:
- * every message resets the silence countdown, so a task that reports often
- * enough would otherwise keep the process forever. Each test file runs in a
- * process of its own, so the ceiling can be set before the runtime loads.
+ * The hard ceiling counts from the held work's last sign of life (any `task_*`
+ * event), not from the start of the hold: work that keeps reporting is never
+ * cut. When it says nothing for the ceiling, the process is let go the way a
+ * superseded one is: its tasks are stopped, stdin closes, and the CLI is
+ * closed if it stays up. Each test file runs in a process of its own, so the
+ * ceiling can be set before the runtime loads.
  */
 process.env.CLOUDCLI_BG_HARD_CEILING_MS = '200';
 
 const NATIVE_ID = 'native-ceiling-session';
 
-test('a hold ends at the hard ceiling although the held task keeps reporting', async () => {
+test('a hold outlives the hard ceiling while its task keeps reporting, and ends once it stops', async () => {
   const { queryClaudeSDK } = await import('@/modules/providers/list/claude/claude-runtime.provider.js');
   const { ClaudeSessionsProvider } = await import('@/modules/providers/list/claude/claude-sessions.provider.js');
   const { CLAUDE_PREDEFINED_MODELS } = await import('@/modules/providers/list/claude/claude-models.provider.js');
@@ -24,6 +26,7 @@ test('a hold ends at the hard ceiling although the held task keeps reporting', a
   const queue: Array<Record<string, unknown> | null> = [];
   let wake: (() => void) | null = null;
   let released = false;
+  const stopped: string[] = [];
   const emit = (message: Record<string, unknown> | null) => { queue.push(message); wake?.(); };
 
   const createQuery: NonNullable<ProviderRuntimeContext['createQuery']> = ({ prompt }) => {
@@ -45,7 +48,11 @@ test('a hold ends at the hard ceiling although the held task keeps reporting', a
         yield next;
       }
     })();
-    return Object.assign(iterator, { interrupt: async () => {}, stopTask: async () => {} }) as never;
+    return Object.assign(iterator, {
+      interrupt: async () => {},
+      stopTask: async (taskId: string) => { stopped.push(taskId); },
+      close: () => {},
+    }) as never;
   };
 
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-ceiling-'));
@@ -68,13 +75,18 @@ test('a hold ends at the hard ceiling although the held task keeps reporting', a
     emit({ type: 'system', subtype: 'task_started', session_id: NATIVE_ID, task_id: 'a1', tool_use_id: 'toolu_agent', description: 'Task a1', task_type: 'local_agent' });
     emit({ type: 'result', subtype: 'success', session_id: NATIVE_ID, result: 'launched', duration_ms: 1, num_turns: 1 });
 
-    // The task keeps reporting progress, well inside the silence countdown.
-    for (let tick = 0; tick < 6; tick += 1) {
+    // The task keeps reporting progress, well past the 200 ms ceiling.
+    for (let tick = 0; tick < 8; tick += 1) {
       await new Promise((resolve) => { setTimeout(resolve, 60); });
       emit({ type: 'system', subtype: 'task_progress', session_id: NATIVE_ID, task_id: 'a1', tool_use_id: 'toolu_agent', description: 'still working' });
     }
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    assert.equal(released, false, 'a task that keeps reporting holds the process past the ceiling');
 
-    assert.equal(released, true, 'the hold ended at the 200 ms ceiling');
+    // Then it falls silent for longer than the ceiling.
+    await new Promise((resolve) => { setTimeout(resolve, 320); });
+    assert.equal(released, true, 'the hold ended a ceiling after the last sign of life');
+    assert.deepEqual(stopped, ['a1'], 'the silent task was stopped before stdin closed');
     emit(null);
     await run;
   } finally {
