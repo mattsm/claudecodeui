@@ -175,3 +175,29 @@ export function agentEntryRows(entry: AgentEntry): AgentRow[] {
   }
   return entry.master ? [entry.master, ...entry.members] : entry.members;
 }
+
+/** What a chat's status icon shows. A chat that needs attention shows that even while it runs. */
+export type AgentStatus = 'attention' | 'processing' | 'background' | null;
+
+export function agentStatus(
+  sessionId: string,
+  activity: { activeSessions: ReadonlySet<string>; backgroundSessionIds: ReadonlySet<string>; attentionSessionIds: ReadonlySet<string> },
+  isSelected: boolean,
+): AgentStatus {
+  if (activity.attentionSessionIds.has(sessionId) && !isSelected) {
+    return 'attention';
+  }
+  if (!activity.activeSessions.has(sessionId)) {
+    return null;
+  }
+  return activity.backgroundSessionIds.has(sessionId) ? 'background' : 'processing';
+}
+
+/**
+ * Chats that show a status icon come first, then the rest; each part keeps the
+ * feed's newest-first order.
+ */
+export function sortAgentRowsByStatus(rows: AgentRow[], statusOf: (row: AgentRow) => AgentStatus): AgentRow[] {
+  const running = rows.filter((row) => statusOf(row) !== null);
+  return [...running, ...rows.filter((row) => statusOf(row) === null)];
+}

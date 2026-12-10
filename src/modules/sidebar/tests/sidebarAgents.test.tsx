@@ -344,3 +344,36 @@ test('a click opens the chat', () => {
   fireEvent.click(screen.getByText('decagon'));
   assert.deepEqual(opened, [['project-1', 'id:decagon', 'claude']]);
 });
+
+test('running chats lead a group, the rest keep the feed order, and the count matches the green icons', () => {
+  renderAgents({
+    sessionActions: makeActions({
+      activeSessions: new Set(['id:wireless lab: release', 'id:wireless lab master']),
+      backgroundSessionIds: new Set(['id:wireless lab: release']),
+      attentionSessionIds: new Set(['id:wireless lab: map UI']),
+    }),
+  });
+
+  const [lab] = screen.getAllByTestId('agent-group');
+  assert.deepEqual(rowTitles(lab), ['wireless lab master', 'wireless lab: map UI', 'wireless lab: release']);
+  assert.equal(within(lab).getByTestId('agent-group-running').textContent, '2/3');
+  assert.equal(within(lab).getAllByRole('status', { name: 'Session needs attention' }).length, 1);
+  assert.equal(within(lab).getAllByRole('status', { name: 'Background work running' }).length, 1);
+});
+
+test('a quiet chat in a group stays below the running ones', () => {
+  renderAgents({
+    conversations: [chat('wireless lab: map UI'), chat('wireless lab: release'), chat('wireless lab: radius'), chat('wireless lab master')],
+    sessionActions: makeActions({
+      activeSessions: new Set(['id:wireless lab: radius']),
+      backgroundSessionIds: new Set(['id:wireless lab: radius']),
+    }),
+  });
+
+  assert.deepEqual(rowTitles(screen.getAllByTestId('agent-group')[0]), [
+    'wireless lab master',
+    'wireless lab: radius',
+    'wireless lab: map UI',
+    'wireless lab: release',
+  ]);
+});

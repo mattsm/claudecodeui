@@ -8,7 +8,7 @@ import { cn } from '@/shared/utils';
 import { LockIcon, splitBenchLockPrefix } from '@/shared/ui/SessionTitle';
 import type { Project, ProjectSession, RecentConversationListItem, SessionRowActions } from '@/shared/types';
 import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import { agentEntryRows, filterAgentEntries, pinAgentConversations } from '@/modules/sidebar/utils/agentGroups';
+import { agentEntryRows, agentStatus, filterAgentEntries, pinAgentConversations, sortAgentRowsByStatus } from '@/modules/sidebar/utils/agentGroups';
 import { usePinnedAgents } from '@/modules/sidebar/hooks/usePinnedAgents';
 import type { AgentRow } from '@/modules/sidebar/utils/agentGroups';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
@@ -78,9 +78,10 @@ function AgentChatRow({ row, badge, askSessionIds, pinnedIds, onTogglePin, selec
   const isPinned = pinnedIds.has(conversation.sessionId);
   const isSelected = String(selectedSession?.id ?? '') === conversation.sessionId;
   const age = formatCompactAge(conversation.lastActivity, currentTime);
-  const hasBackgroundWork = sessionActions.backgroundSessionIds.has(conversation.sessionId);
-  const isProcessing = sessionActions.activeSessions.has(conversation.sessionId) && !hasBackgroundWork;
-  const needsAttention = sessionActions.attentionSessionIds.has(conversation.sessionId) && !isSelected;
+  const status = agentStatus(conversation.sessionId, sessionActions, isSelected);
+  const hasBackgroundWork = status === 'background';
+  const isProcessing = status === 'processing';
+  const needsAttention = status === 'attention';
   const rename = sessionActions.activeRename;
   const sessionRename = rename?.target === 'session' && rename.id === conversation.sessionId ? rename : null;
 
@@ -123,7 +124,7 @@ function AgentChatRow({ row, badge, askSessionIds, pinnedIds, onTogglePin, selec
             <span
               role="status"
               aria-label={t('tooltips.attentionRequiredIndicator', { defaultValue: 'Session needs attention' })}
-              className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-amber-500"
+              className="block h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-amber-500"
             />
           </Tooltip>
         ) : isProcessing ? (
@@ -135,7 +136,7 @@ function AgentChatRow({ row, badge, askSessionIds, pinnedIds, onTogglePin, selec
             <span
               role="status"
               aria-label={t('tooltips.backgroundWorkIndicator', 'Background work running')}
-              className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-purple-500 dark:bg-purple-400"
+              className="block h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-emerald-500"
             />
           </Tooltip>
         ) : age && !badge ? (
@@ -398,7 +399,16 @@ function AgentsList({
           }
 
           const rows = agentEntryRows(entry);
-          const runningCount = rows.filter((row) => sessionActions.activeSessions.has(row.conversation.sessionId)).length;
+          const statusOf = (row: AgentRow) => agentStatus(
+            row.conversation.sessionId,
+            sessionActions,
+            String(selectedSession?.id ?? '') === row.conversation.sessionId,
+          );
+          // The count is the rows that show a green icon; a chat that needs attention shows amber instead.
+          const runningCount = rows.filter((row) => {
+            const status = statusOf(row);
+            return status === 'processing' || status === 'background';
+          }).length;
           // A search opens every group so its hits show.
           const isOpen = isFiltering || !collapsedGroups.has(entry.key);
           const toggleLabel = isOpen
@@ -473,7 +483,7 @@ function AgentsList({
               </div>
               {isOpen && entry.members.length > 0 && (
                 <div className="ml-2.5 space-y-0.5 border-l border-border/60 pl-5">
-                  {entry.members.map((row) => (
+                  {sortAgentRowsByStatus(entry.members, statusOf).map((row) => (
                     <AgentChatRow key={row.conversation.sessionId} row={row} {...rowProps} />
                   ))}
                 </div>
